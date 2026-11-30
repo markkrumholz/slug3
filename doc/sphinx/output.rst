@@ -245,10 +245,17 @@ actually written; call this row count ``n_rows``.
   includes it.
 * ``phot_neb`` (shape ``(n_rows, n_real_filters)``; only if a nebular emission
   grid was requested and at least one real filter was requested): The
-  un-extincted photometry including the nebular continuum's contribution.
+  un-extincted photometry including the nebular continuum's contribution. The
+  photometry is exactly zero in any filter whose passband lies entirely below
+  the Lyman limit (912 Angstrom), since the nebular calculation assumes that
+  all photons at shorter wavelengths are fully absorbed by the nebular gas
+  and reprocessed into longer-wavelength emission. Never includes an ``"Lbol"``
+  column, for the same reason as ``phot_extinct`` above.
 * ``phot_neb_extinct`` (shape ``(n_rows, n_real_filters)``; only if a nebular
   emission grid, ``extinct.model``, and at least one real filter were all
   requested): The nebular-inclusive photometry after applying dust extinction.
+  As with ``phot_neb``, the photometry is exactly zero for filters that lie
+  entirely below the Lyman limit, and never includes an ``"Lbol"`` column.
 
 Extinction curves cover only a limited range of wavelengths (for example, the
 Calzetti curves do not extend below 912 Angstrom), and the extincted spectrum is
