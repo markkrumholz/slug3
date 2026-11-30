@@ -1106,14 +1106,14 @@ static auto testClusterNebular() -> int
             return 1;
         }
         const auto expectedPhotNeb =
-            controls.filters()->phot(controls.specsyn()->wlObs(), cluster.specNeb());
+            controls.filters()->photNebular(controls.specsyn()->wlObs(), cluster.specNeb());
         if (cluster.photNeb() != expectedPhotNeb)
         {
             std::cerr << "testCluster: nebular: photNeb() does not match "
                 "filters->phot(wlObs(), specNeb())\n";
             return 1;
         }
-        const auto expectedPhotNebExtinct = controls.filters()->phot(
+        const auto expectedPhotNebExtinct = controls.filters()->photNebular(
             ext->wlObs(), cluster.specNebExtinct(), controls.specsyn()->wlObs());
         if (!samePhot(cluster.photNebExtinct(), expectedPhotNebExtinct))
         {
