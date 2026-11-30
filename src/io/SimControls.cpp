@@ -337,10 +337,11 @@ void io::SimControls::initControlFlow(const utils::TrackedDeck& inputDeck)
     // Read the output content flags (output.write_cluster/etc.)
     readOutput(inputDeck);
 
-    // If we have been given a specific RNG seed, use it
-    const auto rngSeed =
-        inputDeck.value<unsigned long>("rng_seed");
-    if (rngSeed.has_value()) { utils::rng().seed(rngSeed.value()); }
+    // If we have been given a specific RNG seed, use it -- see
+    // seedRng()'s own comment for how it keeps MPI ranks (and resumed
+    // runs) on separate random streams
+    rngSeed_ = inputDeck.value<unsigned long>("rng_seed");
+    seedRng(0);
 
     // Read optional integrator tolerance controls; defaults match
     // PDFIntegrator's own defaults so omitting them is a no-op
@@ -874,6 +875,15 @@ void io::SimControls::readTracks(const utils::TrackedDeck& inputDeck)
         vvcrit.value_or(tracks::defaultVVcrit),
         afe.value_or(tracks::defaultAFe),
         registryName.value_or(tracks::defaultRegistry));
+}
+
+// Seed the global rng from rng_seed, if given -- see seedRng()'s own
+// header comment
+void io::SimControls::seedRng(const unsigned long runSegment) const
+{
+    if (!rngSeed_.has_value()) { return; }
+    utils::rng().seed(rngSeed_.value(),
+        utils::rngStreamBase(static_cast<unsigned long>(utils::mpiRank()), runSegment));
 }
 
 // Spectral synthesizer reader

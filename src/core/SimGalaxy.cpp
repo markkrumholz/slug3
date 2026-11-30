@@ -145,6 +145,15 @@ auto core::SimGalaxy::run() -> int
     // See SimCluster::run()'s own identical comment for the full
     // rationale behind tracking numbering and counting separately
     const unsigned long priorTrialsCompleted = restart_ ? outputManager_->restartTrialsDone() : 0;
+
+    // A run resumed from a checkpoint must not repeat the random draws
+    // of the trials the run being restarted already did: if rng_seed
+    // was given, SimControls's own constructor has just seeded the rng
+    // exactly as that run's own start did, so re-seed it onto streams
+    // of its own, keyed on how far the run had got (see
+    // SimControls::seedRng()). A no-op without rng_seed, whose
+    // entropy-based seeding never repeats anyway.
+    if (restart_) { simControls_.seedRng(priorTrialsCompleted); }
     const unsigned long numberingStart = restart_ ? outputManager_->restartMaxTrial() + 1 : 0;
     const unsigned long trialsRemaining = (priorTrialsCompleted < simControls_.nTrial()) ?
         (simControls_.nTrial() - priorTrialsCompleted) : 0;

@@ -242,6 +242,15 @@ auto core::SimCluster::run() -> int
     // wherever it's needed below, is what actually gets reported to
     // outputManager_, combining that with priorTrialsCompleted.
     const unsigned long priorTrialsCompleted = restart_ ? outputManager_->restartTrialsDone() : 0;
+
+    // A run resumed from a checkpoint must not repeat the random draws
+    // of the trials the run being restarted already did: if rng_seed
+    // was given, SimControls's own constructor has just seeded the rng
+    // exactly as that run's own start did, so re-seed it onto streams
+    // of its own, keyed on how far the run had got (see
+    // SimControls::seedRng()). A no-op without rng_seed, whose
+    // entropy-based seeding never repeats anyway.
+    if (restart_) { simControls_.seedRng(priorTrialsCompleted); }
     const unsigned long numberingStart = restart_ ? outputManager_->restartMaxTrial() + 1 : 0;
     // Guards against underflow if priorTrialsCompleted somehow exceeds
     // simControls_.nTrial() (e.g. n_trial was lowered in the deck
