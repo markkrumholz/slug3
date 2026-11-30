@@ -11,7 +11,6 @@
 #include "../tracks/TrackCommons.hpp"
 #include "../utils/GridBracket.hpp"
 #include "../utils/HDF5Utils.hpp"
-#include "../utils/MiscUtils.hpp"
 #include "Specsyn.hpp"
 #include "SpecsynCommons.hpp"
 #include "SpecsynLib.hpp"
@@ -147,14 +146,14 @@ namespace specsyn
     SpecsynLibWD<Policy>::SpecsynLibWD(
         const std::string& spectraName,
         const std::string& registryName,
-        double wlMin,
-        double wlMax,
-        const std::size_t nWl,
+        const std::vector<double>& wl,
         const io::SimControls& controls) :
         SpecsynLib2D<Policy>(controls),
         logg_(this->dim2_),
         logTeff_(this->dim3_)
     {
+        Specsyn::checkWlGrid(wl, "SpecsynLibWD");
+
         // Step 1: find and open the HDF5 file this model names in the registry
         auto [registry, registryPath] = parseRegistry(registryName);
         const auto modelEntry = registry.at_path(spectraName);
@@ -233,16 +232,8 @@ namespace specsyn
 
         // If the caller requested an explicit output grid rather than
         // this library's own native one, resample onto it now --
-        // mirrors SpecsynLibNoWind's own identical "nWl alone" handling
-        if (nWl != 0)
-        {
-            if (wlMin == 0.0)
-            {
-                wlMin = this->wl_.front();
-                wlMax = this->wl_.back();
-            }
-            this->resample(utils::logspace(wlMin, wlMax, nWl));
-        }
+        // mirrors SpecsynLibNoWind's own identical handling
+        if (!wl.empty()) { this->resample(wl); }
     }
 
     template <OOBPolicy Policy>

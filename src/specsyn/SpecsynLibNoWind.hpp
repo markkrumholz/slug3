@@ -67,15 +67,12 @@ namespace specsyn
          *   a single constant that fits every library equally well
          * @param r Spectral resolution
          * @param registryName Name of the spectral library registry file
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; if 0 (the default), used together with wlMax
-         *   and nWl below (see @details) as a flag to fall back on
-         *   the library's own native wavelength grid
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; if 0 (the
-         *   default), used as a flag to fall back on the library's
-         *   own native wavelength grid -- see @details
+         * @param wl Output wavelength grid, in Angstrom; must be
+         *   empty, or else have at least 2 points, all strictly
+         *   positive and strictly increasing (see
+         *   Specsyn::checkWlGrid). An empty vector (the default) is a
+         *   flag to keep the library's own native wavelength grid --
+         *   see @details
          * @param controls Simulation controls; forwarded unchanged to
          *   Specsyn's own constructor -- see its comment. Has no
          *   default of its own (unlike every parameter above): a
@@ -84,14 +81,12 @@ namespace specsyn
          *   returned, since this class stores it live rather than
          *   copying out of it.
          * @details
-         * If nWl is nonzero, resamples onto nWl points log-spaced
-         * from wlMin to wlMax (via SpecsynLib::resample) after
-         * reading the library's own native wavelength grid; if wlMin
-         * is 0 there (nWl alone was requested, without an explicit
-         * range), wlMin/wlMax instead fall back to the front/back of
-         * that just-read native grid, keeping the caller's requested
-         * point count. If nWl is 0, wl() simply returns the native
-         * grid as read from disk, unresampled.
+         * If wl is non-empty, resamples onto it (via
+         * SpecsynLib::resample) after reading the library's own
+         * native wavelength grid; wl need not be uniformly spaced
+         * (e.g. one refined around a set of narrowband filters, see
+         * refineWlGrid). If wl is empty, wl() simply returns the
+         * native grid as read from disk, unresampled.
          */
         SpecsynLibNoWind(
             const std::string& spectraName,
@@ -102,9 +97,7 @@ namespace specsyn
             double microTurb,
             double r,
             const std::string& registryName,
-            double wlMin,
-            double wlMax,
-            std::size_t nWl,
+            const std::vector<double>& wl,
             const io::SimControls& controls);
 
         /**

@@ -13,6 +13,7 @@
 #include "../src/nebular/Nebular.hpp"
 #include "../src/nebular/NebularCommons.hpp"
 #include "../src/phot/FilterIdeal.hpp"
+#include "../src/utils/Constants.hpp"
 #include "../src/utils/MiscUtils.hpp"
 #include <cmath>
 #include <cstddef>
@@ -548,6 +549,94 @@ inline auto testNebularGetCluster() -> int
 }
 
 /**
+ * @brief Unit test: every line deposits its full luminosity, with the right width, whatever the wavelength grid
+ * @returns 0 if the test passes, 1 if it fails
+ * @details
+ * Integrates getCluster()'s output spectrum, minus its (flat, in this
+ * fixture) continuum, over the bins around LINE2 (6000 Angstrom),
+ * weighting each bin by its own geometric-mean-boundary width, and
+ * checks that this matches LINE2's own returned luminosity. Done on
+ * the default grid (~20 Angstrom bins, much wider than the line's own
+ * ~0.4 Angstrom standard deviation sigma), and on grids refined across
+ * a 10 Angstrom ideal filter around the line via
+ * spectra.min_filter_points, to bins of ~0.1 and ~0.001 sigma. On
+ * those two, the per-bin deposit threshold alone would stop each
+ * line's window close to its center -- after just the center bin, on
+ * the finer -- so this also checks that the deposited profile has the
+ * line's own width: its second moment must be that of a Gaussian
+ * truncated at the deposit window's minimum half-width of 3 sigma,
+ * 0.9733 sigma^2, give or take the window's own bin-edge rounding.
+ * (On the default grid the whole line lands in a bin or two, so its
+ * width there is the grid's, not the line's, and is not checked.)
+ */
+inline auto testNebularLinePowerConserved() -> int
+{
+    // LINE2's own standard deviation, for the default 20 km/s line width
+    const double sigma = 6000.0 * nebular::defaultLineWidth * 1.0e5 / utils::c;
+    int result = 0;
+    for (const long long minPts : { 0LL, 201LL, 20001LL })
+    {
+        try
+        {
+            toml::table inputDeck = toml::parse_file(testNebularInputFile);
+            if (minPts > 0)
+            {
+                inputDeck.insert_or_assign("phot",
+                    toml::table{ { "filters", toml::array{ "ideal_energy_5995_6005" } } });
+                inputDeck.at_path("spectra").as_table()->insert_or_assign("min_filter_points", minPts);
+            }
+            const io::SimControls controls(inputDeck);
+            const auto neb = controls.nebular();
+            const auto& wl = controls.specsyn()->wl();
+
+            const std::vector<double> spec(wl.size(), 1.0);
+            const auto [outSpec, lineLum] = neb->getCluster(spec, 0.0, 1.0e7, 0.5);
+
+            // Flat continuum, read well away from every line
+            std::size_t kCtm = 0;
+            while (wl.at(kCtm) < 6300.0) { ++kCtm; }
+            const double ctm = outSpec.at(kCtm);
+
+            double deposited = 0.0;
+            double secondMoment = 0.0;
+            for (std::size_t k = 1; k + 1 < wl.size(); ++k)
+            {
+                if (std::abs(wl.at(k) - 6000.0) > 150.0) { continue; }
+                const double binWidth = std::sqrt(wl.at(k) * wl.at(k + 1)) -
+                    std::sqrt(wl.at(k - 1) * wl.at(k));
+                const double binPower = (outSpec.at(k) - ctm) * binWidth;
+                deposited += binPower;
+                secondMoment += binPower * (wl.at(k) - 6000.0) * (wl.at(k) - 6000.0);
+            }
+            if (!utils::approxEqual(deposited, lineLum.at(1), 1e-9))
+            {
+                std::cerr << "testNebular: linePowerConserved: with min_filter_points = "
+                    << minPts << " (" << wl.size() << " grid points), LINE2 deposited "
+                    << deposited << " erg/s into the spectrum, but its luminosity is "
+                    << lineLum.at(1) << " (ratio " << deposited / lineLum.at(1) << ")\n";
+                ++result;
+            }
+            const double varRatio = secondMoment / deposited / (sigma * sigma);
+            if (minPts > 0 && (varRatio < 0.96 || varRatio > 1.0))
+            {
+                std::cerr << "testNebular: linePowerConserved: with min_filter_points = "
+                    << minPts << ", LINE2's deposited profile has variance "
+                    << varRatio << " sigma^2, expected ~0.973 sigma^2 (a Gaussian "
+                    "truncated at +-3 sigma)\n";
+                ++result;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "testNebular: linePowerConserved test failed with min_filter_points = "
+                << minPts << ": " << error.what() << "\n";
+            ++result;
+        }
+    }
+    return result;
+}
+
+/**
  * @brief Run every Nebular unit test
  * @returns 0 if every test passes, 1 if any fails
  */
@@ -560,6 +649,7 @@ inline auto testNebular() -> int
     result += testNebularGetGalaxy();
     result += testNebularGetGalaxyCovFacDist();
     result += testNebularGetCluster();
+    result += testNebularLinePowerConserved();
     return result;
 }
 

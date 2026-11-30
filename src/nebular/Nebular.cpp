@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <exception>
 #include <numbers>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -287,8 +288,16 @@ namespace
     // Threshold below which a line's own deposited power fraction in a
     // wavelength bin is treated as negligible -- see
     // computeLineDepositWindows()'s own comment for how this bounds
-    // the width of each line's own deposit window
+    // the width of each line's own deposit window. It bounds only the
+    // window's width, not the power deposited, since every window is
+    // renormalized afterward (see computeLineDepositWindows()).
     constexpr double lineDepositThreshold = 1.0e-3;
+
+    // Minimum half-width, in units of a line's own standard deviation,
+    // that every line's own deposit window must reach on each side
+    // before lineDepositThreshold is allowed to stop it -- see
+    // computeLineDepositWindows()'s own comment
+    constexpr double lineDepositMinHalfWidthSigma = 3.0;
 
     // For every line in lineWl (in the same order), the precomputed
     // data Nebular's own line-deposition step (implemented in a future
@@ -327,7 +336,26 @@ namespace
     // than lineDepositThreshold of that line's own power (a bin beyond
     // wl's own edge is treated as receiving zero power, rather than
     // stopping the expansion outright, so the window can still grow on
-    // its in-range side)
+    // its in-range side) -- but never before the window's own outer bin
+    // edges reach at least lineDepositMinHalfWidthSigma standard
+    // deviations from the line center on both sides (or the edge of wl
+    // itself). The threshold alone is a fraction per bin, so on a grid
+    // much finer than the line every bin gets a tiny fraction, and it
+    // would stop the window far inside the line's own profile -- on
+    // bins narrow enough, after just the center bin, depositing the
+    // whole line as a spike far narrower than its own width. The
+    // minimum half-width keeps the deposited profile's own width
+    // right however fine the grid; on bins wider than the line, it is
+    // reached after a step or two, and the threshold decides as
+    // before. Each window's fractions are then renormalized
+    // to sum to exactly 1, so every line deposits its full luminosity
+    // whatever the grid. Without this, the Gaussian tails beyond the
+    // window would simply be discarded -- and since the threshold is a
+    // fraction per bin, a finer grid (smaller bins, so a smaller
+    // fraction in each) stops the window closer to the line center,
+    // discarding more: about 0.02% of the line's power with bins of
+    // ~0.8 sigma, but 1% with bins of ~0.08 sigma, making the
+    // deposited power resolution-dependent.
     auto computeLineDepositWindows(const std::vector<double>& wl,
         const std::vector<double>& lineWl, const double lineWidthKms) -> LineDepositWindows
     {
@@ -359,19 +387,54 @@ namespace
                 std::upper_bound(boundaries.begin(), boundaries.end(), wlCen)));
             result.centerIdx_.at(ell) = centerIdx;
 
-            std::vector<double> frac{binPowerFraction(boundaries, nWl, centerIdx, wlCen, deltaWl)};
+            // Window edges the expansion must reach before the threshold
+            // may stop it -- see this function's own comment
+            const double minWlLo = wlCen - (lineDepositMinHalfWidthSigma * deltaWl);
+            const double minWlHi = wlCen + (lineDepositMinHalfWidthSigma * deltaWl);
+
+            // Each side's bins, innermost first, built separately and
+            // joined once at the end: with the minimum half-width, a
+            // window on a grid much finer than the line can be
+            // thousands of bins wide, where inserting at the front of a
+            // single vector on every step would cost O(width^2)
+            std::vector<double> fracLoSide;
+            std::vector<double> fracHiSide;
             for (size_t step = 1;; ++step)
             {
+                // Before adding this step's bins, the window spans bins
+                // centerIdx - (step - 1) through centerIdx + (step - 1);
+                // a side counts as reaching its minimum once its own
+                // outer edge is past the minimum, or once it has reached
+                // wl's own (open-ended) first or last bin
+                const size_t inner = step - 1;
+                const bool loReached =
+                    centerIdx <= inner || boundaries.at(centerIdx - step) <= minWlLo;
+                const bool hiReached =
+                    centerIdx + inner >= nWl - 1 || boundaries.at(centerIdx + inner) >= minWlHi;
+
                 const bool hasLo = centerIdx >= step;
                 const bool hasHi = centerIdx + step <= nWl - 1;
                 const double fracLo =
                     hasLo ? binPowerFraction(boundaries, nWl, centerIdx - step, wlCen, deltaWl) : 0.0;
                 const double fracHi =
                     hasHi ? binPowerFraction(boundaries, nWl, centerIdx + step, wlCen, deltaWl) : 0.0;
-                if (fracLo < lineDepositThreshold && fracHi < lineDepositThreshold) { break; }
-                frac.insert(frac.begin(), fracLo);
-                frac.push_back(fracHi);
+                if (loReached && hiReached &&
+                    fracLo < lineDepositThreshold && fracHi < lineDepositThreshold)
+                {
+                    break;
+                }
+                fracLoSide.push_back(fracLo);
+                fracHiSide.push_back(fracHi);
             }
+            std::vector<double> frac(fracLoSide.rbegin(), fracLoSide.rend());
+            frac.push_back(binPowerFraction(boundaries, nWl, centerIdx, wlCen, deltaWl));
+            frac.insert(frac.end(), fracHiSide.begin(), fracHiSide.end());
+
+            // Renormalize -- see this function's own comment. The sum
+            // is always positive: the center bin contains wlCen itself,
+            // so its own fraction is nonzero.
+            const double fracSum = std::accumulate(frac.begin(), frac.end(), 0.0);
+            for (auto& f : frac) { f /= fracSum; }
             result.frac_.at(ell) = std::move(frac);
         }
 

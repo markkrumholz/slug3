@@ -37,7 +37,7 @@ namespace
     void attachWideWlGrid(io::SimControls& controls) // NOLINT(llvm-prefer-static-over-anonymous-namespace)
     {
         controls.setSpecsyn(std::make_unique<specsyn::SpecsynBlackbody>(
-            100.0, 30000.0, 2000, controls));
+            utils::logspace(100.0, 30000.0, 2000), controls));
     }
 } // namespace
 

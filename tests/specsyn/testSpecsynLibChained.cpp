@@ -63,11 +63,10 @@
  * BOSZ_test/TLUSTY_test's own native grids (to confirm the
  * constructor actually resamples every chained library onto a single
  * common grid, rather than each keeping its own), and covers the
- * constructor's other two wavelength-grid cases directly -- wlMin/
- * wlMax/nWl all supplied (an exact utils::logspace grid, independent
- * of either library's own native range) and nWl supplied alone (an
- * utils::logspace grid spanning the combined native range of every
- * library in the chain).
+ * constructor's other wavelength-grid case directly -- an explicit wl
+ * grid, used exactly as given (here a non-uniform one, refined around
+ * a narrow range by refineWlGrid), independent of either library's
+ * own native range.
  * @date 2026-07-21
  * @copyright Copyright (c) 2026 Mark Krumholz. All rights reserved.
  */
@@ -76,6 +75,7 @@
 #include "../../src/io/SimControls.hpp"
 #include "../../src/specsyn/SpecsynLibNoWind.hpp"
 #include "../../src/specsyn/SpecsynLibChained.hpp"
+#include "../../src/specsyn/SpecsynUtils.hpp"
 #include "../../src/tracks/TrackCommons.hpp"
 #include "../../src/utils/Constants.hpp"
 #include "../../src/utils/MiscUtils.hpp"
@@ -266,7 +266,7 @@ static auto testChainTlustyFirst() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test", "BOSZ_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     int result = 0;
     try
@@ -306,7 +306,7 @@ static auto testChainBoszFirst() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "BOSZ_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     int result = 0;
     try
@@ -349,7 +349,7 @@ static auto testChainWithWD() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test", "WD_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     int result = 0;
     try
@@ -399,7 +399,7 @@ static auto testChainWithSparseWD() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test", "RAUCH_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     // (logg, log_Teff) = (8.0, 4.5): a populated corner of RAUCH_test's
     // own grid (see data/tools/spectra/make_rauch_test_fixture.py),
@@ -467,7 +467,7 @@ static auto testClassifyWRRescue() -> int
     {
         const specsyn::SpecsynLibChained chain(
             { "POWR_WNE_test", "TLUSTY_test", "WD_test" }, -3.0, 1.0, 0.0, 0.0,
-            {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, tClamp, testControls);
+            {}, specsyn::defaultR, registryName, {}, tClamp, testControls);
         try
         {
             const auto spec = chain.spec(props, wrFeh);
@@ -514,7 +514,7 @@ static auto testClassifyHRichHotStarIsWNLH60() -> int
     {
         const specsyn::SpecsynLibChained chain(
             { "POWR_WC_test", "POWR_WNL_H60_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-            {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, tClamp, testControls);
+            {}, specsyn::defaultR, registryName, {}, tClamp, testControls);
         std::vector<double> spec;
         try
         {
@@ -564,7 +564,7 @@ static auto testClassifyWRFehOutOfRangeClamps() -> int
 
     const specsyn::SpecsynLibChained chain(
         { "POWR_WNE_test", "TLUSTY_test", "WD_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     int result = 0;
     // feh = -5.0 and feh = 5.0 are both far outside POWR_WNE_test's
@@ -608,7 +608,7 @@ static auto testClassifyWD() -> int
     {
         const specsyn::SpecsynLibChained chain(
             { "TLUSTY_test", "WD_test" }, -3.0, 1.0, 0.0, 0.0,
-            {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+            {}, specsyn::defaultR, registryName, {}, true, testControls);
         try
         {
             const auto spec = chain.spec(props, wdFeh);
@@ -631,7 +631,7 @@ static auto testClassifyWD() -> int
     {
         const specsyn::SpecsynLibChained chain(
             { "TLUSTY_test", "WD_test" }, -3.0, 1.0, 0.0, 0.0,
-            {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, false, testControls);
+            {}, specsyn::defaultR, registryName, {}, false, testControls);
         try
         {
             [[maybe_unused]] const auto spec = chain.spec(props, wdFeh);
@@ -668,7 +668,7 @@ static auto testNormalLoggSpecForce() -> int
 
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
     try
     {
         const auto spec = chain.spec(props, wdFeh);
@@ -703,7 +703,7 @@ static auto testNormalTeffFloorClamp() -> int
 
     const specsyn::SpecsynLibChained chain(
         { "BOSZ_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     int result = 0;
     try
@@ -746,7 +746,7 @@ static auto testChainOOBThrows() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test", "BOSZ_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     try
     {
@@ -769,7 +769,7 @@ static auto testChainConstructorValidation() -> int
     try
     {
         [[maybe_unused]] const specsyn::SpecsynLibChained chain(
-            {}, -3.0, 1.0, 0.0, 0.0, {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+            {}, -3.0, 1.0, 0.0, 0.0, {}, specsyn::defaultR, registryName, {}, true, testControls);
         std::cerr << "testSpecsynLibChained: expected the constructor to throw "
             "for an empty spectraName, but it did not\n";
         result += 1;
@@ -780,7 +780,7 @@ static auto testChainConstructorValidation() -> int
     {
         [[maybe_unused]] const specsyn::SpecsynLibChained chain(
             { "TLUSTY_test", "BOSZ_test" }, -3.0, 1.0, 0.0, 0.0,
-            { 10.0 }, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+            { 10.0 }, specsyn::defaultR, registryName, {}, true, testControls);
         std::cerr << "testSpecsynLibChained: expected the constructor to throw "
             "for a mismatched microTurb size, but it did not\n";
         result += 1;
@@ -799,16 +799,16 @@ static auto testChainConstructorValidation() -> int
 static auto testChainUsesCommonGrid() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> boszRef(
-        "BOSZ_test", -3.0, 1.0, 0.0, 0.0, 0.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+        "BOSZ_test", -3.0, 1.0, 0.0, 0.0, 0.0, specsyn::defaultR, registryName, {}, testControls);
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> tlustyRef(
-        "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+        "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, {}, testControls);
 
     const auto expected = specsyn::SpecsynLibChained::makeCommonWlGrid(
         { boszRef.wl(), tlustyRef.wl() });
 
     const specsyn::SpecsynLibChained chain(
         { "BOSZ_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
 
     if (chain.wl() != expected)
     {
@@ -839,29 +839,27 @@ static auto testChainUsesCommonGrid() -> int
     return 0;
 }
 
-// Check that supplying wlMin/wlMax/nWl to the constructor (case 1 of
-// its three-way common-grid selection) uses that grid directly --
-// exactly utils::logspace(wlMin, wlMax, nWl) -- rather than deriving
-// anything from the individual libraries' own native grids, and that
-// every chained library still produces spectra on it correctly
-static auto testChainWlMinMaxSpecified() -> int
+// Check that supplying an explicit wl grid to the constructor uses
+// that grid directly -- exactly as given, here a deliberately
+// non-uniform one (a logspace grid refined around a narrow range by
+// refineWlGrid, as SimControls does for spectra.min_filter_points) --
+// rather than deriving anything from the individual libraries' own
+// native grids, and that every chained library still produces
+// spectra on it correctly
+static auto testChainExplicitWl() -> int
 {
-    constexpr double wlMin = 1000.0;
-    constexpr double wlMax = 20000.0;
-    constexpr std::size_t nWl = 50;
+    const auto wlIn = specsyn::refineWlGrid(utils::logspace(1000.0, 20000.0, 50),
+        { { 6550.0, 6575.0 } }, 20);
 
     const specsyn::SpecsynLibChained chain(
         { "BOSZ_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, wlMin, wlMax, nWl, true, testControls);
+        {}, specsyn::defaultR, registryName, wlIn, true, testControls);
 
-    const auto expected = utils::logspace(wlMin, wlMax, nWl);
-    if (chain.wl() != expected)
+    if (chain.wl() != wlIn)
     {
         std::cerr << "testSpecsynLibChained: chain.wl() (" << chain.wl().size()
-            << " points, [" << chain.wl().front() << ", " << chain.wl().back()
-            << "]) does not match utils::logspace(wlMin, wlMax, nWl) ("
-            << expected.size() << " points, [" << expected.front() << ", "
-            << expected.back() << "]) when wlMin/wlMax/nWl are all supplied\n";
+            << " points) does not match the explicit wl grid it was given ("
+            << wlIn.size() << " points)\n";
         return 1;
     }
 
@@ -870,71 +868,24 @@ static auto testChainWlMinMaxSpecified() -> int
     {
         const auto solarResult = chain.spec(solarStar(), solarFeh);
         result += checkSpectrum(solarResult, chain.wl(), solarLuminosity,
-            "a solar star with an explicit wlMin/wlMax/nWl grid");
+            "a solar star with an explicit, refined wl grid");
     }
     catch (const std::exception& e)
     {
         std::cerr << "testSpecsynLibChained: unexpected exception for a "
-            "solar star with an explicit wlMin/wlMax/nWl grid: " << e.what() << "\n";
+            "solar star with an explicit, refined wl grid: " << e.what() << "\n";
         result += 1;
     }
     try
     {
         const auto obResult = chain.spec(obStar(), obFeh);
         result += checkSpectrum(obResult, chain.wl(), obLuminosity,
-            "an OB star with an explicit wlMin/wlMax/nWl grid");
+            "an OB star with an explicit, refined wl grid");
     }
     catch (const std::exception& e)
     {
         std::cerr << "testSpecsynLibChained: unexpected exception for an "
-            "OB star with an explicit wlMin/wlMax/nWl grid: " << e.what() << "\n";
-        result += 1;
-    }
-
-    return result;
-}
-
-// Check that supplying nWl alone (wlMin = wlMax = 0, the "not
-// supplied" sentinel; case 2 of the constructor's three-way common-
-// grid selection) spans the combined native range of every library in
-// the chain -- not just the first, or just whichever library's native
-// range happens to be requested -- at exactly nWl points
-static auto testChainNWlOnly() -> int
-{
-    const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> boszRef(
-        "BOSZ_test", -3.0, 1.0, 0.0, 0.0, 0.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
-    const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> tlustyRef(
-        "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
-    const double globalWlMin = std::min(boszRef.wl().front(), tlustyRef.wl().front());
-    const double globalWlMax = std::max(boszRef.wl().back(), tlustyRef.wl().back());
-
-    constexpr std::size_t nWl = 40;
-    const specsyn::SpecsynLibChained chain(
-        { "BOSZ_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, nWl, true, testControls);
-
-    const auto expected = utils::logspace(globalWlMin, globalWlMax, nWl);
-    if (chain.wl() != expected)
-    {
-        std::cerr << "testSpecsynLibChained: chain.wl() (" << chain.wl().size()
-            << " points, [" << chain.wl().front() << ", " << chain.wl().back()
-            << "]) does not match utils::logspace over the combined native "
-            "range [" << globalWlMin << ", " << globalWlMax << "] ("
-            << expected.size() << " points) when only nWl is supplied\n";
-        return 1;
-    }
-
-    int result = 0;
-    try
-    {
-        const auto solarResult = chain.spec(solarStar(), solarFeh);
-        result += checkSpectrum(solarResult, chain.wl(), solarLuminosity,
-            "a solar star with nWl alone");
-    }
-    catch (const std::exception& e)
-    {
-        std::cerr << "testSpecsynLibChained: unexpected exception for a "
-            "solar star with nWl alone: " << e.what() << "\n";
+            "OB star with an explicit, refined wl grid: " << e.what() << "\n";
         result += 1;
     }
 
@@ -1054,7 +1005,7 @@ static auto testChainNegativeZThrows() -> int
     {
         const specsyn::SpecsynLibChained chain(
             { "POWR_WC_test", "POWR_WNE_test", "TLUSTY_test" }, -3.0, 1.0, 0.0, 0.0,
-            {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, tClamp, nlControls);
+            {}, specsyn::defaultR, registryName, {}, tClamp, nlControls);
         try
         {
             const auto spec = chain.spec(props, -0.5);
@@ -1086,7 +1037,7 @@ static auto testChainNonFiniteSpectrumThrows() -> int
 {
     const specsyn::SpecsynLibChained chain(
         { "TLUSTY_test", "BOSZ_test" }, -3.0, 1.0, 0.0, 0.0,
-        {}, specsyn::defaultR, registryName, 0.0, 0.0, 0, true, testControls);
+        {}, specsyn::defaultR, registryName, {}, true, testControls);
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();
     const std::array<std::pair<const char*, specsyn::Specsyn::StarData>, 3> cases{ {
         { "NaN log(L)", makeStarData(20.0, nan, 4.45) },
@@ -1134,8 +1085,7 @@ auto testSpecsynLibChained() -> int
     result += testChainOOBThrows();
     result += testChainConstructorValidation();
     result += testChainUsesCommonGrid();
-    result += testChainWlMinMaxSpecified();
-    result += testChainNWlOnly();
+    result += testChainExplicitWl();
     result += testMakeCommonWlGridWindows();
     result += testMakeCommonWlGridGap();
     result += testMakeCommonWlGridErrors();

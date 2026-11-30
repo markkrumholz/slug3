@@ -990,7 +990,7 @@ def test_simcontrols_set_specsyn_installs_new_synthesizer(tmp_path):
     with pytest.raises(RuntimeError):
         controls.wl()
 
-    specsyn = slug.SpecsynBlackbody(3000.0, 9000.0, 50, controls)
+    specsyn = slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), controls)
     controls.setSpecsyn(specsyn)
 
     assert list(controls.wl()) == pytest.approx(list(controls.wlObs()))
@@ -1010,11 +1010,11 @@ def test_simcontrols_specsyn_survives_replacement():
     disowned by that call itself, this is about an object read back
     *before* the replacement."""
     controls = slug.SimControls(CLUSTER_DECK)
-    controls.setSpecsyn(slug.SpecsynBlackbody(3000.0, 9000.0, 50, controls))
+    controls.setSpecsyn(slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), controls))
     old_specsyn = controls.specsyn
     assert len(old_specsyn.wl()) == 50
 
-    controls.setSpecsyn(slug.SpecsynBlackbody(4000.0, 8000.0, 30, controls))
+    controls.setSpecsyn(slug.SpecsynBlackbody(np.geomspace(4000.0, 8000.0, 30), controls))
 
     assert len(old_specsyn.wl()) == 50
     assert len(controls.specsyn.wl()) == 30
@@ -1029,7 +1029,7 @@ def test_simcontrols_set_specsyn_mismatched_controls_raises():
     one's."""
     controls = slug.SimControls(CLUSTER_DECK)
     other_controls = slug.SimControls(CLUSTER_DECK)
-    specsyn = slug.SpecsynBlackbody(3000.0, 9000.0, 50, other_controls)
+    specsyn = slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), other_controls)
 
     with pytest.raises(ValueError):
         controls.setSpecsyn(specsyn)
@@ -1048,7 +1048,7 @@ def test_simcontrols_set_specsyn_rebuilds_extinct_cache():
     controls = _controls_with_extinct(av_field=1.0)
     wl_dat = list(controls.extinct.wlDat())
 
-    new_specsyn = slug.SpecsynBlackbody(wl_dat[0] - 200.0, wl_dat[-1] + 200.0, 80, controls)
+    new_specsyn = slug.SpecsynBlackbody(np.geomspace(wl_dat[0] - 200.0, wl_dat[-1] + 200.0, 80), controls)
     controls.setSpecsyn(new_specsyn)
 
     new_wl = list(controls.wl())
@@ -1075,7 +1075,7 @@ def test_simcontrols_set_specsyn_none_empties_extinct_cache():
     with pytest.raises(RuntimeError):
         controls.extinct.applyExtinctionCts([])
 
-    new_specsyn = slug.SpecsynBlackbody(3000.0, 9000.0, 50, controls)
+    new_specsyn = slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), controls)
     controls.setSpecsyn(new_specsyn)
     assert len(controls.extinct.wl()) > 0
 
@@ -1785,11 +1785,61 @@ def test_simcontrols_specsyn_property():
     controls = slug.SimControls(CLUSTER_DECK)
     assert isinstance(controls.specsyn, slug.SpecsynBlackbody)
 
-    new_specsyn = slug.SpecsynBlackbody(3000.0, 9000.0, 50, controls)
+    new_specsyn = slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), controls)
     controls.specsyn = new_specsyn
     assert len(controls.wl()) == 50
     with pytest.raises(ValueError):
         new_specsyn.wl()
+
+
+def test_specsyn_explicit_wl_grid():
+    """An explicit, non-uniform wl grid passed to SpecsynBlackbody is
+    used exactly as given; omitting it falls back to the built-in
+    default grid; and a malformed one raises ValueError."""
+    controls = slug.SimControls(CLUSTER_DECK)
+    wl_in = [1000.0, 2000.0, 6560.0, 6561.0, 6562.0, 9000.0]
+    assert slug.SpecsynBlackbody(wl=wl_in, controls=controls).wl() == wl_in
+    assert len(slug.SpecsynBlackbody(controls=controls).wl()) == 1000
+    with pytest.raises(ValueError):
+        slug.SpecsynBlackbody(wl=[3000.0, 2000.0], controls=controls)
+    with pytest.raises(ValueError):
+        slug.SpecsynBlackbody(wl=[3000.0], controls=controls)
+
+
+def test_refine_wl_grid():
+    """refineWlGrid puts exactly min_points points across a range
+    narrower than a grid cell, landing on its edges, leaves the rest
+    of the grid untouched, and rejects min_points = 1."""
+    wl = list(np.geomspace(1000.0, 10000.0, 21))
+    refined = slug.refineWlGrid(wl, [(6550.0, 6575.0)], 12)
+    inside = [w for w in refined if 6550.0 <= w <= 6575.0]
+    assert len(inside) == 12
+    assert inside[0] == 6550.0 and inside[-1] == 6575.0
+    assert len(refined) == len(wl) + 12
+    assert all(b > a for a, b in zip(refined[:-1], refined[1:]))
+    assert slug.refineWlGrid(wl, [(6550.0, 6575.0)], 0) == wl
+    with pytest.raises(ValueError):
+        slug.refineWlGrid(wl, [(6550.0, 6575.0)], 1)
+
+
+def test_simcontrols_min_filter_points():
+    """spectra.min_filter_points refines the SimControls' own output
+    grid across each filter, and is readable back via minFilterPoints;
+    it defaults to 32 when absent, and 0 disables it."""
+    deck = tomlkit.parse(pathlib.Path(CLUSTER_DECK).read_text())
+    deck["spectra"]["min_filter_points"] = 20
+    deck["phot"] = {"filters": ["ideal_energy_6555_6570"]}
+    controls = slug.SimControls(tomlkit.dumps(deck))
+    assert controls.minFilterPoints == 20
+    inside = [w for w in controls.wl() if 6555.0 <= w <= 6570.0]
+    assert len(inside) == 20
+
+    # Default when the key is absent; 0 disables refinement entirely
+    assert slug.SimControls(CLUSTER_DECK).minFilterPoints == 32
+    deck["spectra"]["min_filter_points"] = 0
+    unrefined = slug.SimControls(tomlkit.dumps(deck))
+    assert unrefined.minFilterPoints == 0
+    assert len(unrefined.wl()) == 2048
 
 
 def test_simcontrols_filters_property():
@@ -1975,7 +2025,7 @@ def test_simcontrols_constructor_kwargs_specsyn_mismatched_controls_raises():
     it -- see the constructor's own docstring on why specsyn can't
     usefully be passed this way at all, unlike filters/tracks."""
     other_controls = slug.SimControls(CLUSTER_DECK)
-    specsyn = slug.SpecsynBlackbody(3000.0, 9000.0, 50, other_controls)
+    specsyn = slug.SpecsynBlackbody(np.geomspace(3000.0, 9000.0, 50), other_controls)
 
     with pytest.raises(ValueError):
         slug.SimControls(CLUSTER_DECK, "cluster", specsyn=specsyn)

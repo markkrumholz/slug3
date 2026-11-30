@@ -13,6 +13,8 @@
 #include "SpecsynCommons.hpp"
 #include "hdf5.h"   // NOLINT(misc-include-cleaner)
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <ranges>
@@ -354,6 +356,50 @@ namespace specsyn
 
         std::ranges::sort(afeVals);
         return afeVals;
+    }
+
+    auto refineWlGrid(std::vector<double> wl,
+        const std::vector<std::pair<double, double>>& ranges,
+        const std::size_t minPoints) -> std::vector<double>
+    {
+        if (minPoints == 1)
+        {
+            throw std::invalid_argument(
+                "refineWlGrid: minPoints must be 0 (no refinement) or at least 2");
+        }
+        if (minPoints == 0 || wl.size() < 2) { return wl; }
+
+        // Clip every range to the grid's own extent, dropping any that
+        // has no width left afterward (including one entirely outside
+        // the grid, or with a NaN endpoint, for which every comparison
+        // below is false)
+        std::vector<std::pair<double, double>> clipped;
+        clipped.reserve(ranges.size());
+        for (const auto& [lo, hi] : ranges)
+        {
+            const double loClip = std::max(lo, wl.front());
+            const double hiClip = std::min(hi, wl.back());
+            if (hiClip > loClip) { clipped.emplace_back(loClip, hiClip); }
+        }
+
+        // Widest to narrowest in ln(wavelength) -- see this function's
+        // own header comment for why
+        std::ranges::stable_sort(clipped,
+            [](const auto& a, const auto& b) -> bool
+            {
+                return std::log(a.second / a.first) > std::log(b.second / b.first);
+            });
+
+        for (const auto& [lo, hi] : clipped)
+        {
+            const auto first = std::ranges::lower_bound(wl, lo);
+            const auto last = std::ranges::upper_bound(wl, hi);
+            if (static_cast<std::size_t>(last - first) >= minPoints) { continue; }
+            const auto fine = utils::logspace(lo, hi, minPoints);
+            const auto pos = wl.erase(first, last);
+            wl.insert(pos, fine.begin(), fine.end());
+        }
+        return wl;
     }
 
 } // namespace specsyn

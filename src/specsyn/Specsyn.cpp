@@ -27,6 +27,7 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +71,32 @@ auto specsyn::Specsyn::describeStar(const StarData& props, const double feh) -> 
         desc << ", " << tracks::fieldStr.at(i) << " = " << props.at(i);
     }
     return desc.str();
+}
+
+void specsyn::Specsyn::checkWlGrid(const std::vector<double>& wl, const std::string& who)
+{
+    if (wl.empty()) { return; }
+    if (wl.size() < 2)
+    {
+        throw std::invalid_argument(who + ": wavelength grid must be empty "
+            "(native grid) or have at least 2 points");
+    }
+    for (std::size_t i = 0; i < wl.size(); ++i)
+    {
+        // Written as !(x > 0) so a NaN is rejected too
+        if (!(wl[i] > 0.0) || !std::isfinite(wl[i])) // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i < wl.size() by the loop bound
+        {
+            throw std::invalid_argument(who + ": wavelength grid entry " +
+                std::to_string(i) + " = " + std::to_string(wl[i]) + // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- see above
+                " is not finite and strictly positive");
+        }
+        if (i > 0 && !(wl[i] > wl[i - 1])) // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- 0 < i < wl.size()
+        {
+            throw std::invalid_argument(who + ": wavelength grid must be "
+                "strictly increasing, but entry " + std::to_string(i) + " = " +
+                std::to_string(wl[i]) + " does not exceed the one before it"); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- see above
+        }
+    }
 }
 
 auto specsyn::Specsyn::intRelTol() const -> double { return controls_.intRelTol(); }

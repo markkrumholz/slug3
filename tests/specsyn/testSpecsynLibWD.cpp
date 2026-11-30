@@ -197,7 +197,7 @@ namespace
 static auto testExactGridPoint() -> int
 {
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> wd(
-        spectraName, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, registryName, {}, testControls);
 
     constexpr double logL = 0.0;
     constexpr double logTeff = 4.3; // exact grid point
@@ -224,7 +224,7 @@ static auto testExactGridPoint() -> int
 static auto testInterpOffGrid() -> int
 {
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> wd(
-        spectraName, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, registryName, {}, testControls);
 
     constexpr double logL = 0.3;
     constexpr double logTeff = 4.15; // strictly between 4.0 and 4.3
@@ -255,7 +255,7 @@ static auto testOutOfBoundsLogTeff() -> int
     const auto props = makeStarData(mass, logL, logTeff);
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> raiseWd(
-        spectraName, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, registryName, {}, testControls);
     try
     {
         [[maybe_unused]] const auto r = raiseWd.spec(props, 0.0);
@@ -265,7 +265,7 @@ static auto testOutOfBoundsLogTeff() -> int
     catch (const std::runtime_error&) { /* expected */ }
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::silent> silentWd(
-        spectraName, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, registryName, {}, testControls);
     const auto silentResult = silentWd.spec(props, 0.0);
     if (!silentResult.empty())
     {
@@ -285,7 +285,7 @@ static auto testOutOfBoundsLogg() -> int
     const auto props = makeStarData(1.0, logL, logTeff);
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> wd(
-        spectraName, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, registryName, {}, testControls);
     try
     {
         [[maybe_unused]] const auto r = wd.spec(props, 0.0);
@@ -312,7 +312,7 @@ static auto testOutOfBoundsLogg() -> int
 static auto testSparseGridExactPoint() -> int
 {
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> wd(
-        sparseSpectraName, registryName, 0.0, 0.0, 0, testControls);
+        sparseSpectraName, registryName, {}, testControls);
 
     constexpr double logL = 0.0;
     constexpr double logTeff = sparseLogTeffLo; // exact grid point
@@ -348,7 +348,7 @@ static auto testSparseGridMissingCorner() -> int
     const auto props = makeStarData(mass, logL, logTeff);
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::raise> raiseWd(
-        sparseSpectraName, registryName, 0.0, 0.0, 0, testControls);
+        sparseSpectraName, registryName, {}, testControls);
     try
     {
         [[maybe_unused]] const auto r = raiseWd.spec(props, 0.0);
@@ -359,7 +359,7 @@ static auto testSparseGridMissingCorner() -> int
     catch (const std::runtime_error&) { /* expected */ }
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::silent> silentWd(
-        sparseSpectraName, registryName, 0.0, 0.0, 0, testControls);
+        sparseSpectraName, registryName, {}, testControls);
     const auto silentResult = silentWd.spec(props, 0.0);
     if (!silentResult.empty())
     {
@@ -369,7 +369,7 @@ static auto testSparseGridMissingCorner() -> int
     }
 
     const specsyn::SpecsynLibWD<specsyn::OOBPolicy::coerce> coerceWd(
-        sparseSpectraName, registryName, 0.0, 0.0, 0, testControls);
+        sparseSpectraName, registryName, {}, testControls);
     const auto coerceResult = coerceWd.spec(props, 0.0);
     // All 4 corners share equal (0.25) weight at this exact center
     // query point, so coercing over the 3 populated ones renormalizes

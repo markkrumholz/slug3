@@ -39,6 +39,7 @@ namespace specsyn
 
     inline constexpr double defaultWlMax = 1e5; /**< Default maximum output wavelength, in Angstrom (10 micron) */
     inline constexpr unsigned long defaultNWl = 2048; /**< Default number of output wavelength points */
+    inline constexpr unsigned long defaultMinFilterPoints = 32; /**< Default minimum number of output wavelength points across each filter's passband (spectra.min_filter_points; see refineWlGrid()) -- enough to bring nebular photometry in narrowband filters to within ~2% of a fully converged grid, while leaving every broadband filter on the default grid untouched */
 
     /**
      * @brief Standard chained set of stellar atmosphere models

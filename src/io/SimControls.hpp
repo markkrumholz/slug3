@@ -17,6 +17,7 @@
 #include "../pdfs/PDF.hpp"
 #include "../phot/FilterCollection.hpp"
 #include "../specsyn/Specsyn.hpp"
+#include "../specsyn/SpecsynCommons.hpp"
 #include "../tracks/Tracks2D.hpp"
 #include "../tracks/Tracks3D.hpp"
 #include "../utils/ParseUtils.hpp"
@@ -239,6 +240,21 @@ namespace io
          *   own wlObs() (default 0, i.e. no redshift)
          */
         [[nodiscard]] auto z() const { return z_; }
+
+        /**
+         * @brief Return the minimum number of wavelength grid points requested across each filter
+         * @return spectra.min_filter_points from the input deck, or
+         *   specsyn::defaultMinFilterPoints if not given; 0 means no
+         *   refinement
+         * @details
+         * Applied only once, when readSpectra() builds the output
+         * wavelength grid at construction -- see that function's own
+         * comment, and specsyn::refineWlGrid()'s. Changing the
+         * filters or redshift afterward (setFilters()/setZ()) does not
+         * re-refine the grid of a spectral synthesizer that already
+         * exists.
+         */
+        [[nodiscard]] auto minFilterPoints() const { return minFilterPoints_; }
 
         /**
          * @brief Return the checkpoint interval, in trials
@@ -1969,7 +1985,11 @@ namespace io
          * @details
          * Reads spectra.model (and, if present, spectra.registry) and
          * sets specsyn_ accordingly; see the .cpp file for the exact
-         * rules. spectra.model is optional, so specsyn_ is left null
+         * rules. Builds the output wavelength grid from spectra.wl_min/
+         * wl_max/nwl, then, if spectra.min_filter_points is nonzero,
+         * refines it across every filter in filters_ (see
+         * filterRestFrameRanges() and specsyn::refineWlGrid()), so
+         * readFilters() must already have run. spectra.model is optional, so specsyn_ is left null
          * if it is absent. The spectral synthesizer this builds stores
          * a live reference back to *this (for its own integrator
          * tolerances), so this must only ever be called from this
@@ -1989,6 +2009,47 @@ namespace io
          * of it) is empty.
          */
         void readFilters(const utils::TrackedDeck& inputDeck);
+
+        /**
+         * @brief Get the rest-frame passband of every filter that has a finite upper end
+         * @return One {minimum, maximum} wavelength pair, in Angstrom,
+         *   per filter in filters_ (in filters_'s own order) whose
+         *   Filter::wlSupport() has a finite maximum, each divided by
+         *   (1 + z()) to convert it from the observed frame filters
+         *   are applied in (see Specsyn::wlObs()) to the rest frame
+         *   the wavelength grid is built in; empty if filters_ is null
+         * @details
+         * Used by readSpectra() to choose which parts of the output
+         * wavelength grid spectra.min_filter_points refines. A filter
+         * with no finite upper end (an ideal filter given "inf" as its
+         * upper wavelength) is skipped entirely, since
+         * a minimum number of points across an unbounded range is
+         * meaningless; a minimum of 0 (e.g. a Q(*) filter, whose
+         * passband starts at zero wavelength) is kept, and is clipped
+         * to the grid's own extent by refineWlGrid() itself.
+         */
+        [[nodiscard]] auto filterRestFrameRanges() const -> std::vector<std::pair<double, double>>;
+
+        /**
+         * @brief Build the output wavelength grid every spectral synthesizer is constructed on
+         * @param inputDeck The input deck
+         * @return A grid of spectra.nwl points logarithmically spaced
+         *   from spectra.wl_min to spectra.wl_max (each falling back
+         *   to specsyn::defaultNWl/defaultWlMin/defaultWlMax if not
+         *   given), refined across every filter's passband unless
+         *   spectra.min_filter_points (default
+         *   specsyn::defaultMinFilterPoints) is 0
+         * @throws std::runtime_error if wl_min/wl_max are given
+         *   without each other or without nwl, if nwl < 2, or if
+         *   spectra.min_filter_points is 1
+         * @details
+         * Also sets minFilterPoints_. Called only by readSpectra(),
+         * after z_ is set and after readFilters() has set filters_,
+         * since the refinement (see filterRestFrameRanges() and
+         * specsyn::refineWlGrid()) needs both. Factored out of
+         * readSpectra() purely to keep its cognitive complexity down.
+         */
+        [[nodiscard]] auto buildOutputWlGrid(const utils::TrackedDeck& inputDeck) -> std::vector<double>;
 
         /**
          * @brief Load the extinction curve specified by input deck
@@ -2287,19 +2348,7 @@ namespace io
         std::vector<double> snMassLimits_; /**< Stellar mass limits, in Msun, over which supernovae occur -- see snMassLimits()'s own comment; from the optional feedback.sn_mass_range key, see readFeedback() */
         std::shared_ptr<feedback::Winds> winds_; /**< Stellar wind calculator, built by readFeedback(), or nullptr for a SimControls built without an input deck */
 
-        // Output wavelength grid (spectra.wl_min, spectra.wl_max,
-        // spectra.nwl), read by readSpectra and passed through to
-        // whichever spectral synthesizer constructor it builds. Any
-        // of the three not supplied in the deck falls back to
-        // specsyn::defaultWlMin/defaultWlMax/defaultNWl (see
-        // readSpectra's own comment for why); these in-class
-        // initializers are only ever visible if readSpectra returns
-        // early because spectra.model itself was absent, in which
-        // case no spectral synthesizer exists and these values are
-        // never read.
-        double wlMin_ = 0.0;      /**< Output minimum wavelength, in Angstrom */
-        double wlMax_ = 0.0;      /**< Output maximum wavelength, in Angstrom */
-        unsigned long nWl_ = 0;   /**< Number of output wavelengths */
+        unsigned long minFilterPoints_ = specsyn::defaultMinFilterPoints; /**< spectra.min_filter_points: minimum number of output wavelength grid points across each filter's passband (0 = no refinement) -- see minFilterPoints() */
     };
 
 } // namespace io

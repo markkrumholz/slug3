@@ -86,6 +86,25 @@ namespace specsyn
         [[nodiscard]] auto wl() const -> const std::vector<double>& { return wl_; }
 
         /**
+         * @brief Check that a caller-supplied output wavelength grid is usable
+         * @param wl The grid to check, in Angstrom
+         * @param who Name of the calling class, used to prefix the
+         *   error message
+         * @throws std::invalid_argument unless wl is either empty
+         *   (every constructor's own "use the native grid" request) or
+         *   has at least 2 points, all finite and strictly positive,
+         *   in strictly increasing order
+         * @details
+         * Called by every derived class's constructor on the wl it
+         * was given, before using it -- resampling (see
+         * SpecsynLib::resample) and nebular line deposition both
+         * build bin edges from geometric means of neighboring points,
+         * which a non-positive, repeated, or out-of-order point would
+         * make meaningless.
+         */
+        static void checkWlGrid(const std::vector<double>& wl, const std::string& who);
+
+        /**
          * @brief Get the SimControls this Specsyn was constructed against
          * @return A const reference to controls_ -- see its own
          *   comment. Exposed so a caller replacing a SimControls's own

@@ -67,15 +67,12 @@ namespace specsyn
          *   forcing every library in the chain to share one value.
          * @param r Spectral resolution
          * @param registryName Name of the spectral library registry file
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; if 0 (the default), used together with wlMax
-         *   and nWl below (see @details) as a flag to fall back on
-         *   each library's own native wavelength coverage
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; if 0 (the
-         *   default), used as a flag to fall back on each library's
-         *   own native wavelength grid -- see @details
+         * @param wl Output wavelength grid, in Angstrom; must be
+         *   empty, or else have at least 2 points, all strictly
+         *   positive and strictly increasing (see
+         *   Specsyn::checkWlGrid). An empty vector is a flag to fall
+         *   back on a common grid built from every library's own
+         *   native wavelength grid -- see @details
          * @param tClamp Whether classifyGridType() may ever route a
          *   star to GridType::wdGrid at all; defaults to true. See
          *   @details.
@@ -92,9 +89,10 @@ namespace specsyn
          * own registry default, if microTurb is empty; ignored
          * entirely for a SpecsynLibWR or SpecsynLibWD entry, neither of
          * which has a microTurb axis) and otherwise using the remaining
-         * arguments -- including wlMin, wlMax, and nWl -- unchanged
-         * for each one. Every library, with no exception, is
-         * constructed with OOBPolicy::coerce, so a star outside its
+         * arguments unchanged for each one, except wl: every library
+         * is first loaded on its own native wavelength grid. Every
+         * library, with no exception, is constructed with
+         * OOBPolicy::coerce, so a star outside its
          * grid (or in one of its gaps) is still handled by that same
          * library if it has at least one valid neighboring grid point,
          * and falls through to the next library in its own chain only
@@ -107,9 +105,11 @@ namespace specsyn
          * common base.
          *
          * Once every library has been loaded on its own native
-         * wavelength grid, makeCommonWlGrid is used to build a single
-         * grid spanning all of them, and each library is resampled
-         * (see SpecsynLib::resample) onto that common grid, so that
+         * wavelength grid, a single common grid is chosen -- wl
+         * itself if non-empty, or else one built by makeCommonWlGrid
+         * to span every library's native grid -- and each library is
+         * resampled (see SpecsynLib::resample) onto that common grid,
+         * so that
          * every chained library's spec() output shares the same
          * length and wavelength values -- and so that wl() correctly
          * describes every one of them, not just the first. Only after
@@ -166,9 +166,7 @@ namespace specsyn
             const std::vector<double>& microTurb,
             double r,
             const std::string& registryName,
-            double wlMin,
-            double wlMax,
-            std::size_t nWl,
+            const std::vector<double>& wl,
             bool tClamp,
             const io::SimControls& controls);
 

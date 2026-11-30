@@ -19,8 +19,12 @@
 #include <cstddef>
 #include <gsl/gsl_interp.h> // NOLINT(misc-include-cleaner)
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -190,36 +194,45 @@ static auto testSpecCts(const specsyn::SpecsynBlackbody& synth) -> int
     return 0;
 }
 
-// Check that requesting nWl alone (wlMin = wlMax = 0, the "not
-// supplied" sentinel) falls back to this class's own default
-// wavelength range -- the same one a fully-default construction
-// uses -- at the requested point count, rather than at nWlDefault
-static auto testNWlOnly() -> int
+// Check that an explicit wavelength grid -- here deliberately not
+// uniformly spaced in either wavelength or log wavelength, like one
+// refined around a narrowband filter by refineWlGrid -- is used
+// exactly as given, and that Specsyn::checkWlGrid rejects every kind
+// of malformed grid before the constructor uses it
+static auto testExplicitWl() -> int
 {
     const io::SimControls testControls;
-    const specsyn::SpecsynBlackbody defaultSynth(0.0, 0.0, 0, testControls);
-    constexpr std::size_t nWlRequested = 37;
-    const specsyn::SpecsynBlackbody nWlOnlySynth(0.0, 0.0, nWlRequested, testControls);
-
-    const auto& defaultWl = defaultSynth.wl();
-    const auto& nWlOnlyWl = nWlOnlySynth.wl();
-
-    if (nWlOnlyWl.size() != nWlRequested)
+    const std::vector<double> wlIn{ 1000.0, 2000.0, 6560.0, 6561.0, 6562.0, 6563.0, 9000.0 };
+    const specsyn::SpecsynBlackbody synth(wlIn, testControls);
+    if (synth.wl() != wlIn)
     {
-        std::cerr << "testSpecsynBlackbody: nWl-only construction expected "
-            << nWlRequested << " wavelength points, got " << nWlOnlyWl.size() << "\n";
-        return 1;
-    }
-    if (nWlOnlyWl.front() != defaultWl.front() || nWlOnlyWl.back() != defaultWl.back())
-    {
-        std::cerr << "testSpecsynBlackbody: nWl-only construction expected the "
-            "same default wavelength range [" << defaultWl.front() << ", "
-            << defaultWl.back() << "], got [" << nWlOnlyWl.front() << ", "
-            << nWlOnlyWl.back() << "]\n";
+        std::cerr << "testSpecsynBlackbody: explicit non-uniform wl grid was "
+            "not used exactly as given\n";
         return 1;
     }
 
-    return 0;
+    const std::vector<std::pair<std::string, std::vector<double>>> badGrids{
+        { "a single point", { 5000.0 } },
+        { "a decreasing grid", { 3000.0, 2000.0, 4000.0 } },
+        { "a repeated point", { 2000.0, 3000.0, 3000.0, 4000.0 } },
+        { "a zero wavelength", { 0.0, 3000.0, 4000.0 } },
+        { "a negative wavelength", { -1.0, 3000.0, 4000.0 } },
+        { "a NaN wavelength", { 2000.0, std::numeric_limits<double>::quiet_NaN(), 4000.0 } },
+        { "an infinite wavelength", { 2000.0, 3000.0, std::numeric_limits<double>::infinity() } },
+    };
+    int result = 0;
+    for (const auto& [what, grid] : badGrids)
+    {
+        try
+        {
+            const specsyn::SpecsynBlackbody bad(grid, testControls);
+            std::cerr << "testSpecsynBlackbody: expected a wl grid with " << what
+                << " to throw std::invalid_argument, but it did not\n";
+            ++result;
+        }
+        catch (const std::invalid_argument&) { } // expected
+    }
+    return result;
 }
 
 auto testSpecsynBlackbody() -> int
@@ -233,11 +246,11 @@ auto testSpecsynBlackbody() -> int
     // the library default.
     io::SimControls controls;
     controls.setIntRelTol(relTol);
-    const specsyn::SpecsynBlackbody synth(0.0, 0.0, 0, controls);
+    const specsyn::SpecsynBlackbody synth(std::vector<double>{}, controls);
     int result = 0;
     result += testWlGrid(synth.wl());
     result += testSpec(synth);
     result += testSpecCts(synth);
-    result += testNWlOnly();
+    result += testExplicitWl();
     return result;
 }

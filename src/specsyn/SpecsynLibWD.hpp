@@ -59,15 +59,12 @@ namespace specsyn
          * @brief Construct a SpecsynLibWD from a white dwarf atmosphere grid on disk
          * @param spectraName Name of the spectral model
          * @param registryName Name of the spectral library registry file
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; if 0 (the default), used together with wlMax
-         *   and nWl below (see @details) as a flag to fall back on
-         *   the library's own native wavelength grid
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; if 0 (the
-         *   default), used as a flag to fall back on the library's
-         *   own native wavelength grid -- see @details
+         * @param wl Output wavelength grid, in Angstrom; must be
+         *   empty, or else have at least 2 points, all strictly
+         *   positive and strictly increasing (see
+         *   Specsyn::checkWlGrid). An empty vector (the default) is a
+         *   flag to keep the library's own native wavelength grid --
+         *   see @details
          * @param controls Simulation controls; forwarded unchanged to
          *   SpecsynLib2D's own constructor -- see its comment. Has no
          *   default of its own (unlike every parameter above): a
@@ -87,22 +84,16 @@ namespace specsyn
          * and only HDF5 file this model reads from directly (no
          * per-[Fe/H] group filtering, unlike findMatchingSpectra).
          *
-         * If nWl is nonzero, resamples onto nWl points log-spaced from
-         * wlMin to wlMax (via SpecsynLib::resample) after reading the
-         * library's own native wavelength grid; if wlMin is 0 there
-         * (nWl alone was requested, without an explicit range), wlMin/
-         * wlMax instead fall back to the front/back of that just-read
-         * native grid, keeping the caller's requested point count. If
-         * nWl is 0, wl() simply returns the native grid as read from
-         * disk, unresampled. Mirrors SpecsynLibNoWind's own identical
-         * resampling logic exactly.
+         * If wl is non-empty, resamples onto it (via
+         * SpecsynLib::resample) after reading the library's own
+         * native wavelength grid; if wl is empty, wl() simply returns
+         * the native grid as read from disk, unresampled. Mirrors
+         * SpecsynLibNoWind's own identical resampling logic exactly.
          */
         SpecsynLibWD(
             const std::string& spectraName,
             const std::string& registryName,
-            double wlMin,
-            double wlMax,
-            std::size_t nWl,
+            const std::vector<double>& wl,
             const io::SimControls& controls);
 
         /**
