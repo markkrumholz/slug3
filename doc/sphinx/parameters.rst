@@ -89,7 +89,13 @@ and the number of trials to perform.
 * ``rng_seed`` (optional): An integer seed for SLUG's random number generator. If not
   given, SLUG seeds itself from the operating system's own entropy source, so
   repeated runs of the same input deck will not produce identical results unless a
-  fixed seed is given.
+  fixed seed is given. Fixing the seed gives identical results only in runs that do
+  not use OpenMP threading (or that use threading with only a single thread), since
+  threaded runs use dynamic scheduling. This means that even though each thread draws the same
+  random sequence when ``rng_seed`` is set, the order in which clusters are assigned
+  to threads is not guaranteed to be the same from run to run, leading to results that
+  are not bitwise identical. See :ref:`sec-running` for details on how to control
+  the number of threads used by SLUG.
 
 .. _ssec-parameters-unused:
 

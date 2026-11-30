@@ -13,6 +13,7 @@
 #include "../src/utils/MiscUtils.hpp"
 #include "../src/utils/RngThread.hpp"
 #include "testPDFReflect.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
@@ -212,8 +213,25 @@ namespace {
         const double aReflect = reflect(b);
         const double bReflect = reflect(a);
 
+        // The sample means below are checked against
+        // expectationValue(a,b) to within meanTolSigma standard errors,
+        // estimated from each sample's own spread -- a fixed absolute
+        // tolerance would pass or fail depending on the particular
+        // random sequence, since this distribution's own standard
+        // error on numSamples draws (~0.018) is close to any
+        // reasonable fixed tolerance
+        constexpr double meanTolSigma = 5.0;
+        const auto meanTol = [meanTolSigma](const double sumX, const double sumX2, const int n)
+        {
+            const auto nD = static_cast<double>(n);
+            const double mean = sumX / nD;
+            const double variance = (sumX2 / nD) - (mean * mean);
+            return meanTolSigma * std::sqrt(std::max(variance, 0.0) / nD);
+        };
+
         const int numSamples = 20000;
         double sum = 0.0;
+        double sumSq = 0.0;
         for (int i = 0; i < numSamples; ++i)
         {
             const double s = pdfR.draw(a, b);
@@ -224,9 +242,10 @@ namespace {
                 return 1;
             }
             sum += s;
+            sumSq += s * s;
         }
         double sampleMean = sum / static_cast<double>(numSamples);
-        if (!utils::approxEqual(sampleMean, expectRangeExpected, 0.02))
+        if (!utils::approxEqual(sampleMean, expectRangeExpected, meanTol(sum, sumSq, numSamples)))
         {
             std::cerr << "testPDFReflect: draw(a,b) sample mean does not "
                 "match expectationValue(a,b); expected " << expectRangeExpected
@@ -246,6 +265,7 @@ namespace {
         // draw(nDraw,a,b)
         const auto samplesVec = pdfR.draw(static_cast<unsigned int>(numSamples), a, b);
         sum = 0.0;
+        sumSq = 0.0;
         for (const double s : samplesVec)
         {
             if (s < a || s > b)
@@ -255,9 +275,11 @@ namespace {
                 return 1;
             }
             sum += s;
+            sumSq += s * s;
         }
         sampleMean = sum / static_cast<double>(samplesVec.size());
-        if (!utils::approxEqual(sampleMean, expectRangeExpected, 0.02))
+        if (!utils::approxEqual(sampleMean, expectRangeExpected,
+                meanTol(sum, sumSq, static_cast<int>(samplesVec.size()))))
         {
             std::cerr << "testPDFReflect: draw(nDraw,a,b) sample mean does "
                 "not match expectationValue(a,b); expected "

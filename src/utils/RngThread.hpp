@@ -74,16 +74,17 @@ namespace utils {
         /**
          * @brief Construct an RngThread with a specified seed
          * @param seed The seed value to use
+         * @param streamBase The pcg stream of the first thread's engine
+         *   (default 0) -- see seed()
          * @details
-         * The value seed will be used for the first thread, and
-         * all subsequent threads will be seeded with values seed + 1,
-         * seed + 2, etc.
+         * Equivalent to default-constructing and then calling
+         * seed(seed, streamBase).
          */
-        RngThread(const RngType::state_type seed)
+        explicit RngThread(const RngType::state_type seed, const RngType::state_type streamBase = 0)
         {
-            for (int i = 0; i < rngEngines_.size(); ++i)
+            for (int i = 0; i < static_cast<int>(rngEngines_.size()); ++i)
             {
-                rngEngines_[i] = std::make_unique<RngType>(seed + i); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                rngEngines_[i] = std::make_unique<RngType>(seed, streamBase + static_cast<RngType::state_type>(i)); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             }
         }
 
@@ -98,17 +99,29 @@ namespace utils {
         /**
          * @brief Re-seed the random number generator
          * @param seed The new seed
+         * @param streamBase The pcg stream of the first thread's engine
+         *   (default 0); see @details
          * @details
-         * The value seed will be used for the first thread, and
-         * all subsequent threads will be seeded with values seed + 1,
-         * seed + 2, etc. The result is equivalent to constructing
-         * a new RngThread using the specified seed.
+         * Every thread's engine is seeded with the same seed, but on its
+         * own pcg stream: thread i's engine uses stream streamBase + i.
+         * Distinct streams give distinct, non-overlapping sequences,
+         * unlike offsetting the seed itself (seed + i on one shared
+         * stream, as this function used to do), where neighboring seeds
+         * are a weak construction. A caller seeding several processes
+         * at once (e.g. one per MPI rank) must therefore give each one a
+         * streamBase at least as far apart as the number of threads, or
+         * their engines' streams would overlap -- see rngStreamBase(),
+         * which does exactly that. pcg64 drops the top bit of a stream
+         * number (it stores 2 * stream + 1), so streams that differ only
+         * in that bit are the same stream. The result is equivalent to
+         * constructing a new RngThread using the same seed and
+         * streamBase.
          */
-        void seed(const RngType::state_type seed)
+        void seed(const RngType::state_type seed, const RngType::state_type streamBase = 0)
         {
-            for (int i = 0; i < rngEngines_.size(); ++i)
+            for (int i = 0; i < static_cast<int>(rngEngines_.size()); ++i)
             {
-                rngEngines_[i]->seed(seed+i); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                rngEngines_[i]->seed(seed, streamBase + static_cast<RngType::state_type>(i)); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             }
         }
 
@@ -164,6 +177,34 @@ namespace utils {
         ThreadVec<std::unique_ptr<pcg64> > rngEngines_;  /**< Pointers to rng engines */
 
     };
+
+    /**
+     * @brief The pcg stream base for a given MPI rank and run segment
+     * @param rank The calling process's MPI rank (0 without MPI); must
+     *   be below 2^32
+     * @param runSegment Identifies which part of a run this is: 0 for
+     *   a fresh run, or, for a run resumed with --restart, the number
+     *   of trials the run being restarted had already completed; must
+     *   be below 2^63
+     * @return (runSegment << 64) | (rank << 32), the streamBase to pass
+     *   to RngThread::seed()
+     * @details
+     * A fixed rng_seed seeds every engine with the same seed, so what
+     * keeps their sequences apart is the stream each one is on. Thread
+     * i of rank r in run segment s gets stream
+     * (s << 64) | (r << 32) | i, unique for every (s, r, i) as long as
+     * every process has fewer than 2^32 threads. Without the rank term,
+     * every MPI rank would draw exactly the same sequence of clusters;
+     * without the segment term, a run resumed from a checkpoint would
+     * repeat the draws of the trials it started with. The segment is
+     * kept below bit 127, which pcg64 ignores (see RngThread::seed()).
+     */
+    inline auto rngStreamBase(const unsigned long rank, const unsigned long runSegment)
+        -> RngType::state_type
+    {
+        return (static_cast<RngType::state_type>(runSegment) << 64U) |
+            (static_cast<RngType::state_type>(rank) << 32U);
+    }
 
     /**
      * @brief Return a reference to the global, thread-safe random engine
