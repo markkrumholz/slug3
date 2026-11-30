@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <toml.hpp>
@@ -162,6 +163,35 @@ namespace io
          * @return Verbosity level
          */
         [[nodiscard]] auto verbosity() const { return verbosity_; }
+
+        /**
+         * @brief Return the random number seed given in the input deck
+         * @return The top-level rng_seed key, or an empty optional if
+         *   it was not given (in which case the random number
+         *   generator is seeded from the operating system's own
+         *   entropy source instead, and seedRng() does nothing)
+         */
+        [[nodiscard]] auto rngSeed() const -> std::optional<unsigned long> { return rngSeed_; }
+
+        /**
+         * @brief Seed the global random number generator from rng_seed, for one segment of a run
+         * @param runSegment 0 for a fresh run, or, for a run resumed
+         *   with --restart, the number of trials the run being
+         *   restarted had already completed
+         * @details
+         * Does nothing if rng_seed was not given (see rngSeed()).
+         * Otherwise seeds utils::rng() with rng_seed, putting each
+         * thread's engine on its own pcg stream, chosen from this
+         * process's MPI rank and runSegment via utils::rngStreamBase()
+         * -- so that neither different MPI ranks, nor a resumed run and
+         * the run it resumes, ever draw the same random sequence. The
+         * constructor calls this with runSegment = 0; SimCluster::run()/
+         * SimGalaxy::run() call it again when restarting, once they know
+         * how many trials were already done. Const because it changes
+         * only the process-wide random number generator, not this
+         * object.
+         */
+        void seedRng(unsigned long runSegment) const;
 
         /**
          * @brief Whether an input-deck key that is never used is an error
@@ -2236,6 +2266,7 @@ namespace io
         // Simulation control parameters
         SimType simType_ = SimType::none;              /**< Simulation type */
         unsigned int verbosity_ = 0;                   /**< Level of verbosity */
+        std::optional<unsigned long> rngSeed_;         /**< Top-level rng_seed key, if given -- see rngSeed()/seedRng() */
         bool strictInput_ = false;                     /**< Whether an input-deck key that is never used is an error, not a warning; from the optional top-level strict_input key */
         std::vector<utils::DeckKeyReport> unusedKeys_;  /**< Input-deck keys that were never used; see unusedKeys() */
         std::vector<utils::DeckKeyReport> ignoredKeys_; /**< Input-deck keys that were deliberately not read; see ignoredKeys() */

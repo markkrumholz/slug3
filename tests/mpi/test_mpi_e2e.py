@@ -204,6 +204,70 @@ def test_mpi_restart_with_different_rank_count(tmp_path):
     assert sorted(all_trials) == list(range(total_n_trial))
 
 
+def read_rng_states(h5_path):
+    # Each cluster's own rng state at birth (see Cluster::rngState()) --
+    # equal states mean the two clusters drew exactly the same random
+    # numbers, i.e. are duplicates however different their uids. As
+    # read_uids_and_trials() above, a file whose rank/threads ran no
+    # trials has no "clusters" group at all.
+    with h5py.File(h5_path, "r") as f:
+        if "clusters/rng" not in f:
+            return []
+        return [bytes(state) for state in f["clusters/rng"][:]]
+
+
+@pytest.mark.parametrize("nranks", [2, 4])
+def test_mpi_fixed_seed_gives_every_cluster_its_own_draws(tmp_path, nranks):
+    """
+    A multi-rank run with a fixed rng_seed must give every cluster its
+    own random draws. Regression test for SimControls seeding every
+    rank's rng identically (thread i with rng_seed + i, with no rank
+    term), which made each rank draw the very same sequence of clusters
+    -- on an 8-rank run, only ~1/8 of the clusters were distinct.
+    """
+    n_trial = 24
+    deck = tmp_path / "seeded.in"
+    deck.write_text("rng_seed = 20261130\n" + DECK_TEMPLATE.format(
+        n_trial=n_trial, model_name="mpi_seeded", out_dir=tmp_path,
+        output_mode="h5", checkpoint_interval=0,
+    ))
+    run_slug(deck, nranks=nranks)
+
+    states = read_rng_states(tmp_path / "mpi_seeded.h5")
+    assert len(states) == n_trial
+    assert len(set(states)) == n_trial
+
+
+@pytest.mark.parametrize("nranks", [1, 2])
+def test_mpi_fixed_seed_restart_does_not_repeat_draws(tmp_path, nranks):
+    """
+    Extending a fixed-rng_seed run with --restart must not repeat the
+    random draws of the trials it resumes after. Regression test for a
+    restarted run re-seeding its rng exactly as the original run's own
+    start had (even on a single rank), so that its new trials replayed
+    the original run's first ones; it is now re-seeded onto streams
+    keyed on how many trials were already done (see
+    SimControls::seedRng()). Mirrors
+    test_mpi_restart_with_different_rank_count()'s two-phase layout.
+    """
+    model_name = "mpi_seeded_restart"
+    first_n_trial = 12
+    total_n_trial = 24
+    for n_trial, restart in [(first_n_trial, False), (total_n_trial, True)]:
+        deck = tmp_path / f"seeded_restart_{n_trial}.in"
+        deck.write_text("rng_seed = 20261130\n" + DECK_TEMPLATE.format(
+            n_trial=n_trial, model_name=model_name, out_dir=tmp_path,
+            output_mode="h5divided", checkpoint_interval=3,
+        ))
+        run_slug(deck, nranks=nranks, restart=restart)
+
+    states = []
+    for h5_path in sorted(tmp_path.glob(f"{model_name}_chk*/rank_*.h5")):
+        states.extend(read_rng_states(h5_path))
+    assert len(states) == total_n_trial
+    assert len(set(states)) == total_n_trial
+
+
 @pytest.mark.parametrize("nranks", [2, 4])
 def test_mpi_run_wide_messages_are_printed_once(tmp_path, nranks):
     """
