@@ -35,6 +35,7 @@
 #include "../tracks/Tracks2D.hpp"
 #include "../tracks/Tracks3D.hpp"
 #include "../utils/MPIUtils.hpp"
+#include "../utils/MiscUtils.hpp"
 #include "../utils/ParseUtils.hpp"
 #include "../utils/RngThread.hpp"
 #include "../utils/TOMLUtils.hpp"
@@ -371,19 +372,33 @@ void io::SimControls::initPhysics(const utils::TrackedDeck& inputDeck)
     // checkIMFWithinTracks()'s own comment
     checkIMFWithinTracks("SimControls", imf_, *tracks_);
 
+    // Read the photometric filter collection to use, if any --
+    // phot.filters is optional. Done before readSpectra() (which used
+    // to come first here) because readSpectra() itself now needs
+    // filters_, to refine its output wavelength grid across each
+    // filter's passband if spectra.min_filter_points asks it to.
+    readFilters(inputDeck);
+
     // Read the spectral synthesis model to use, if any -- spectra.model
     // is optional, since not every simulation needs spectra computed.
-    // Needs tracks_ (just set above) to pick the [Fe/H] range a
+    // Needs tracks_ (set above) to pick the [Fe/H] range a
     // library-based model is loaded over -- see readSpectra()'s own
     // comment for why that's the tracks' requested range, not their
-    // padded grid.
+    // padded grid -- and filters_ (set just above) for its output
+    // wavelength grid.
     readSpectra(inputDeck);
 
-    // Read the photometric filter collection to use, if any --
-    // phot.filters is optional. Needs specsyn_ (just set above) to
-    // check that a spectral synthesizer is actually available before
-    // building a filter collection that will need one.
-    readFilters(inputDeck);
+    // Photometry requires a spectral synthesizer to generate the
+    // spectra filters are convolved against. Checked here, rather than
+    // in readFilters() itself, since readFilters() now runs before
+    // specsyn_ exists.
+    if (filters_ != nullptr && specsyn_ == nullptr)
+    {
+        throw std::runtime_error(
+            "SimControls: phot.filters was given but no spectral "
+            "synthesizer was requested (spectra.model was not set "
+            "in the input deck)");
+    }
 
     // Read the nebular emission controls and grid to use. Unlike
     // readSpectra/readFilters/readExtinct, nothing here is gated on
@@ -877,6 +892,74 @@ void io::SimControls::readTracks(const utils::TrackedDeck& inputDeck)
         registryName.value_or(tracks::defaultRegistry));
 }
 
+// Build the output wavelength grid readSpectra() hands every spectral
+// synthesizer -- see buildOutputWlGrid()'s own header comment
+auto io::SimControls::buildOutputWlGrid(const utils::TrackedDeck& inputDeck) -> std::vector<double>
+{
+    // Optional user-requested output wavelength grid: spectra.wl_min
+    // and spectra.wl_max (in Angstrom), and spectra.nwl (the number
+    // of output wavelengths). All three are individually optional,
+    // but wl_min and wl_max only make sense together with an nwl to
+    // say how finely to sample between them, so if either endpoint is
+    // given, all three must be; nwl alone (a request to resample onto
+    // the default wavelength range at a different resolution) is fine
+    // on its own. Any not supplied falls back to specsyn::defaultWlMin/
+    // defaultWlMax/defaultNWl -- a fixed grid from ~91 Angstrom (10
+    // Rydberg, deep enough into the EUV to capture ionizing flux) to
+    // 1e5 Angstrom (10 micron) at 2048 points -- rather than each
+    // library's own native grid, so that every spectral synthesizer
+    // built without explicit wavelength settings covers the same
+    // physically-motivated range by default.
+    const auto wlMinInput = inputDeck.value<double>("spectra.wl_min");
+    const auto wlMaxInput = inputDeck.value<double>("spectra.wl_max");
+    const auto nWlInput = inputDeck.value<unsigned long>("spectra.nwl");
+    if ((wlMinInput.has_value() || wlMaxInput.has_value()) &&
+        !(wlMinInput.has_value() && wlMaxInput.has_value() && nWlInput.has_value()))
+    {
+        throw std::runtime_error(
+            "SimControls: spectra.wl_min and spectra.wl_max must be "
+            "given together with each other and with spectra.nwl");
+    }
+    const double wlMin = wlMinInput.value_or(specsyn::defaultWlMin);
+    const double wlMax = wlMaxInput.value_or(specsyn::defaultWlMax);
+    const unsigned long nWl = nWlInput.value_or(specsyn::defaultNWl);
+    if (nWl < 2)
+    {
+        // utils::logspace() needs at least 2 points; any other bad
+        // grid (non-positive or reversed endpoints) is caught by
+        // Specsyn::checkWlGrid() in whichever constructor gets it
+        throw std::runtime_error("SimControls: spectra.nwl must be at least 2");
+    }
+    std::vector<double> wl = utils::logspace(wlMin, wlMax, nWl);
+
+    // Optional spectra.min_filter_points (default
+    // specsyn::defaultMinFilterPoints; 0 disables it): if nonzero,
+    // refine wl so every filter's own passband holds at least that
+    // many points -- see specsyn::refineWlGrid()'s own comment for
+    // exactly how. Only ever matters for a filter narrow enough that
+    // the uniform-in-log grid above puts few points across it (e.g. a
+    // narrowband filter isolating a single nebular line), which
+    // refining the whole grid instead would make every spectrum,
+    // everywhere, pay for. On by default because without it,
+    // narrowband nebular photometry on the default grid can be wrong
+    // by tens of percent or more. A negative value is already rejected
+    // by value<unsigned long>() itself, as a key that cannot be read
+    // as that type.
+    minFilterPoints_ = inputDeck.value<unsigned long>("spectra.min_filter_points")
+        .value_or(specsyn::defaultMinFilterPoints);
+    if (minFilterPoints_ == 1)
+    {
+        throw std::runtime_error(
+            "SimControls: spectra.min_filter_points must be 0 (no "
+            "refinement) or at least 2");
+    }
+    if (minFilterPoints_ > 0)
+    {
+        wl = specsyn::refineWlGrid(std::move(wl), filterRestFrameRanges(), minFilterPoints_);
+    }
+    return wl;
+}
+
 // Seed the global rng from rng_seed, if given -- see seedRng()'s own
 // header comment
 void io::SimControls::seedRng(const unsigned long runSegment) const
@@ -924,38 +1007,17 @@ void io::SimControls::readSpectra(const utils::TrackedDeck& inputDeck)
     const double fehMin = tracks_->fehMin();
     const double fehMax = tracks_->fehMax();
 
-    // Optional user-requested output wavelength grid: spectra.wl_min
-    // and spectra.wl_max (in Angstrom), and spectra.nwl (the number
-    // of output wavelengths). All three are individually optional,
-    // but wl_min and wl_max only make sense together with an nwl to
-    // say how finely to sample between them, so if either endpoint is
-    // given, all three must be; nwl alone (a request to resample onto
-    // the default wavelength range at a different resolution) is fine
-    // on its own. Any not supplied falls back to specsyn::defaultWlMin/
-    // defaultWlMax/defaultNWl -- a fixed grid from ~91 Angstrom (10
-    // Rydberg, deep enough into the EUV to capture ionizing flux) to
-    // 1e5 Angstrom (10 micron) at 2048 points -- rather than each
-    // library's own native grid, so that every spectral synthesizer
-    // built without explicit wavelength settings covers the same
-    // physically-motivated range by default.
-    const auto wlMinInput = inputDeck.value<double>("spectra.wl_min");
-    const auto wlMaxInput = inputDeck.value<double>("spectra.wl_max");
-    const auto nWlInput = inputDeck.value<unsigned long>("spectra.nwl");
-    if ((wlMinInput.has_value() || wlMaxInput.has_value()) &&
-        !(wlMinInput.has_value() && wlMaxInput.has_value() && nWlInput.has_value()))
-    {
-        throw std::runtime_error(
-            "SimControls: spectra.wl_min and spectra.wl_max must be "
-            "given together with each other and with spectra.nwl");
-    }
-    wlMin_ = wlMinInput.value_or(specsyn::defaultWlMin);
-    wlMax_ = wlMaxInput.value_or(specsyn::defaultWlMax);
-    nWl_ = nWlInput.value_or(specsyn::defaultNWl);
-
     // Optional redshift, read live by every Specsyn's/Extinct's own
-    // wlObs() (see z()); 0 (no redshift) if not supplied
+    // wlObs() (see z()); 0 (no redshift) if not supplied. Read before
+    // the wavelength grid below, which needs it to place each filter's
+    // passband in the rest frame.
     const auto zInput = inputDeck.value<double>("spectra.z");
     z_ = zInput.value_or(0.0);
+
+    // Output wavelength grid, refined across every filter's passband
+    // if spectra.min_filter_points asks for it -- see
+    // buildOutputWlGrid()'s own comment. Needs z_ (just set above).
+    const std::vector<double> wl = buildOutputWlGrid(inputDeck);
 
     // Optional stars.alphaFe and stars.CFe: if not supplied, fall back
     // to the library defaults. stars.alphaFe is the same key that
@@ -983,7 +1045,7 @@ void io::SimControls::readSpectra(const utils::TrackedDeck& inputDeck)
     {
         if (model.value() == "blackbody")
         {
-            specsyn_ = std::make_shared<specsyn::SpecsynBlackbody>(wlMin_, wlMax_, nWl_, *this);
+            specsyn_ = std::make_shared<specsyn::SpecsynBlackbody>(wl, *this);
             return;
         }
 
@@ -1013,7 +1075,7 @@ void io::SimControls::readSpectra(const utils::TrackedDeck& inputDeck)
             {
                 specsyn_ = std::make_shared<specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise>>(
                     model.value(), fehMin, fehMax, registryName,
-                    wlMin_, wlMax_, nWl_, *this);
+                    wl, *this);
             }
             else
             {
@@ -1021,7 +1083,7 @@ void io::SimControls::readSpectra(const utils::TrackedDeck& inputDeck)
                     model.value(), fehMin, fehMax,
                     afe, cfe,
                     std::numeric_limits<double>::quiet_NaN(), specsyn::defaultR,
-                    registryName, wlMin_, wlMax_, nWl_, *this);
+                    registryName, wl, *this);
             }
             return;
         }
@@ -1047,7 +1109,23 @@ void io::SimControls::readSpectra(const utils::TrackedDeck& inputDeck)
     specsyn_ = std::make_shared<specsyn::SpecsynLibChained>(
         models, fehMin, fehMax,
         afe, cfe, std::vector<double>{},
-        specsyn::defaultR, registryName, wlMin_, wlMax_, nWl_, true, *this);
+        specsyn::defaultR, registryName, wl, true, *this);
+}
+
+// Rest-frame passbands of every filter in filters_ with a finite upper
+// end -- see filterRestFrameRanges()'s own header comment
+auto io::SimControls::filterRestFrameRanges() const -> std::vector<std::pair<double, double>>
+{
+    std::vector<std::pair<double, double>> ranges;
+    if (filters_ == nullptr) { return ranges; }
+    const double zFac = 1.0 + z_;
+    for (const auto& filter : filters_->filters())
+    {
+        const auto [lo, hi] = filter->wlSupport();
+        if (!std::isfinite(hi)) { continue; }
+        ranges.emplace_back(lo / zFac, hi / zFac);
+    }
+    return ranges;
 }
 
 // Photometric filter collection reader
@@ -1133,16 +1211,10 @@ void io::SimControls::readFilters(const utils::TrackedDeck& inputDeck)
     // Nothing further to do if no actual filters were requested
     if (filterNames.empty()) { return; }
 
-    // Photometry requires a spectral synthesizer to generate the
-    // spectra filters are convolved against
-    if (specsyn_ == nullptr)
-    {
-        throw std::runtime_error(
-            "SimControls: phot.filters was given but no spectral "
-            "synthesizer was requested (spectra.model was not set "
-            "in the input deck)");
-    }
-
+    // Building the collection needs no spectral synthesizer, so it is
+    // built here even though specsyn_ does not exist yet (see
+    // initPhysics(), which checks for a missing synthesizer once
+    // readSpectra() has run)
     filters_ = std::make_shared<phot::FilterCollection>(
         filterNames, photSystem, registryName);
 }

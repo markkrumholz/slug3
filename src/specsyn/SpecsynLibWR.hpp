@@ -97,15 +97,12 @@ namespace specsyn
          * @param fehMin Minimum [Fe/H] value
          * @param fehMax Maximum [Fe/H] value
          * @param registryName Name of the spectral library registry file
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; if 0 (the default), used together with wlMax
-         *   and nWl below (see @details) as a flag to fall back on
-         *   the library's own native wavelength coverage
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; if 0 (the
-         *   default), used as a flag to fall back on the library's
-         *   own native wavelength grid -- see @details
+         * @param wl Output wavelength grid, in Angstrom; must be
+         *   empty, or else have at least 2 points, all strictly
+         *   positive and strictly increasing (see
+         *   Specsyn::checkWlGrid). An empty vector (the default) is a
+         *   flag to keep the library's own native wavelength grid --
+         *   see @details
          * @param controls Simulation controls; forwarded unchanged to
          *   Specsyn's own constructor -- see its comment. Has no
          *   default of its own (unlike every parameter above): a
@@ -126,14 +123,10 @@ namespace specsyn
          * that function ignores anyway for any group missing those
          * attributes -- and reads every populated (log(R_t),
          * log(Teff)) point's own flux and wavelength grid within each
-         * matching [Fe/H] group. If nWl is 0, builds a single common
-         * wavelength grid spanning every populated point's own native
-         * grid; otherwise uses nWl points log-spaced from wlMin to
-         * wlMax instead -- or, if wlMin is 0 there too (nWl alone was
-         * requested, without an explicit range), from the global
-         * minimum to the global maximum spanned by every populated
-         * point's own native grid, keeping the caller's requested
-         * point count. Either way, every populated point's own flux
+         * matching [Fe/H] group. If wl is empty, builds a single
+         * common wavelength grid spanning every populated point's own
+         * native grid; otherwise uses wl itself. Either way, every
+         * populated point's own flux
          * is then resampled from its native wavelength grid onto that
          * common grid before being stored in spectra_.
          */
@@ -142,9 +135,7 @@ namespace specsyn
             double fehMin,
             double fehMax,
             const std::string& registryName,
-            double wlMin,
-            double wlMax,
-            std::size_t nWl,
+            const std::vector<double>& wl,
             const io::SimControls& controls);
 
         /**

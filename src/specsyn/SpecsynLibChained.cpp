@@ -10,7 +10,6 @@
 #include "../io/SimControls.hpp"
 #include "../tracks/TrackCommons.hpp"
 #include "../utils/MPIUtils.hpp"
-#include "../utils/MiscUtils.hpp"
 #include "Specsyn.hpp"
 #include "SpecsynCommons.hpp"
 #include "SpecsynLib.hpp"
@@ -132,14 +131,11 @@ namespace specsyn
          *   for a WR or WD library
          * @param r Spectral resolution; ignored for a WR or WD library
          * @param registryName Name of the spectral library registry file
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; see SpecsynLibChained's own constructor
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; see wlMin
          * @param controls Simulation controls, forwarded unchanged to
          *   the constructed library's own constructor
-         * @returns The constructed library, upcast to SpecsynLib<Policy>
+         * @returns The constructed library, upcast to SpecsynLib<Policy>,
+         *   always on its own native wavelength grid (see the
+         *   SpecsynLibChained constructor's own comment for why)
          * @throws std::runtime_error if isWR and isWD are both true --
          *   a malformed registry entry, since a spectral library can't
          *   be both a Wolf-Rayet grid and a white dwarf grid at once
@@ -157,7 +153,6 @@ namespace specsyn
             const double fehMin, const double fehMax,
             const double afe, const double cfe, const double microTurb,
             const double r, const std::string& registryName,
-            const double wlMin, const double wlMax, const std::size_t nWl,
             const io::SimControls& controls)
         -> std::unique_ptr<SpecsynLib<Policy>>
         {
@@ -170,16 +165,16 @@ namespace specsyn
             if (isWR)
             {
                 return std::make_unique<SpecsynLibWR<Policy>>(
-                    name, fehMin, fehMax, registryName, wlMin, wlMax, nWl, controls);
+                    name, fehMin, fehMax, registryName, std::vector<double>{}, controls);
             }
             if (isWD)
             {
                 return std::make_unique<SpecsynLibWD<Policy>>(
-                    name, registryName, wlMin, wlMax, nWl, controls);
+                    name, registryName, std::vector<double>{}, controls);
             }
             return std::make_unique<SpecsynLibNoWind<Policy>>(
                 name, fehMin, fehMax, afe, cfe, microTurb, r, registryName,
-                wlMin, wlMax, nWl, controls);
+                std::vector<double>{}, controls);
         }
 
         // Number of real GridType enumerators -- see SpecsynCommons.hpp
@@ -312,16 +307,12 @@ namespace specsyn
 
         /**
          * @brief Determine the common wavelength grid the constructor's own chained libraries all get resampled onto
-         * @param wlMin See the constructor's own wlMin parameter
-         * @param wlMax See the constructor's own wlMax parameter
-         * @param nWl See the constructor's own nWl parameter
+         * @param wl See the constructor's own wl parameter
          * @param allLibs Every chained library, each still on its own
          *   native wavelength grid at this point
-         * @return wlMin/wlMax/nWl directly (via utils::logspace), if
-         *   wlMin != 0.0; a logspace grid of nWl points spanning
-         *   allLibs' own combined native range, if only nWl was given;
-         *   or SpecsynLibChained::makeCommonWlGrid() of every library's
-         *   own native grid, if neither was given
+         * @return wl itself, if non-empty; otherwise
+         *   SpecsynLibChained::makeCommonWlGrid() of every library's
+         *   own native grid
          * @details
          * Factored out of the constructor purely to keep its own
          * cognitive complexity down -- see
@@ -336,32 +327,16 @@ namespace specsyn
          */
         template <OOBPolicy Policy>
         auto buildChainedWlGrid( //NOLINT(llvm-prefer-static-over-anonymous-namespace)
-            const double wlMin, const double wlMax, const std::size_t nWl,
+            const std::vector<double>& wl,
             const std::vector<std::unique_ptr<SpecsynLib<Policy>>>& allLibs) -> std::vector<double>
         {
-            if (wlMin != 0.0)
-            {
-                // The caller fully specified the output grid -- use it
-                // directly rather than deriving one from the
-                // individual libraries' own native grids at all
-                return utils::logspace(wlMin, wlMax, nWl);
-            }
-            if (nWl != 0)
-            {
-                // The caller requested a point count but not a range
-                // -- span the combined native range of every library
-                // in the chain at that many points
-                double globalWlMin = std::numeric_limits<double>::infinity();
-                double globalWlMax = -std::numeric_limits<double>::infinity();
-                for (const auto& lib : allLibs)
-                {
-                    globalWlMin = std::min(globalWlMin, lib->wl().front());
-                    globalWlMax = std::max(globalWlMax, lib->wl().back());
-                }
-                return utils::logspace(globalWlMin, globalWlMax, nWl);
-            }
-            // No output grid requested at all -- combine every
-            // library's own native grid into one that spans them all
+            // The caller fully specified the output grid -- use it
+            // directly rather than deriving one from the individual
+            // libraries' own native grids at all
+            if (!wl.empty()) { return wl; }
+
+            // No output grid requested -- combine every library's own
+            // native grid into one that spans them all
             std::vector<std::vector<double>> wlGrids;
             wlGrids.reserve(allLibs.size());
             for (const auto& lib : allLibs) { wlGrids.push_back(lib->wl()); }
@@ -473,9 +448,7 @@ namespace specsyn
         const std::vector<double>& microTurb,
         const double r,
         const std::string& registryName,
-        const double wlMin,
-        const double wlMax,
-        const std::size_t nWl,
+        const std::vector<double>& wl,
         const bool tClamp,
         const io::SimControls& controls) :
         Specsyn(controls),
@@ -501,6 +474,8 @@ namespace specsyn
         // their eventual length isn't known until then. See fehMin_'s
         // own comment.
     {
+        checkWlGrid(wl, "SpecsynLibChained");
+
         setRequestedFehRange(fehMin, fehMax);
 
         if (spectraName.empty())
@@ -552,15 +527,13 @@ namespace specsyn
         };
 
         // Each individual library is constructed on its own native
-        // wavelength grid (0/0/0 for wlMin/wlMax/nWl), regardless of
-        // what the caller passed to this constructor -- the requested
-        // output grid, if any, is instead built and applied once below,
-        // after every library exists, to resample each of them exactly
-        // once. Passing the caller's wlMin/wlMax/nWl through here too
-        // would resample every library twice over: once to the
-        // caller's grid (or, if only nWl was given, to that many points
-        // over the library's own native range) here, and then again to
-        // wl_ below.
+        // wavelength grid (an empty wl -- see makeChainedLib),
+        // regardless of what the caller passed to this constructor --
+        // the requested output grid, if any, is instead applied once
+        // below, after every library exists, to resample each of them
+        // exactly once. Passing the caller's wl through here too would
+        // resample every library twice over: once to the caller's grid
+        // here, and then again to wl_ below.
         const size_t n = spectraName.size();
         std::vector<std::unique_ptr<SpecsynLib<OOBPolicy::coerce>>> allLibs;
         std::vector<GridType> allTypes;
@@ -573,8 +546,7 @@ namespace specsyn
             const bool isWD = isWDGrid(spectraName[i]);
             allLibs.push_back(makeChainedLib<OOBPolicy::coerce>(
                 spectraName[i], isWR, isWD,
-                fehMin, fehMax, afe, cfe, mt, r, registryName,
-                0.0, 0.0, 0, controls));
+                fehMin, fehMax, afe, cfe, mt, r, registryName, controls));
             GridType type = GridType::normalGrid;
             if (isWR) { type = GridType::wrGrid; }
             else if (isWD) { type = GridType::wdGrid; }
@@ -583,9 +555,9 @@ namespace specsyn
 
         // Determine the common wavelength grid every chained library
         // will share, then resample every library onto it exactly
-        // once -- see buildChainedWlGrid's own comment for the three
+        // once -- see buildChainedWlGrid's own comment for the two
         // ways this grid can be determined
-        wl_ = buildChainedWlGrid<OOBPolicy::coerce>(wlMin, wlMax, nWl, allLibs);
+        wl_ = buildChainedWlGrid<OOBPolicy::coerce>(wl, allLibs);
         for (auto& lib : allLibs) { lib->resample(wl_); }
 
         // Widen logTeffMin_/logTeffMax_ and loggMin_/loggMax_, per

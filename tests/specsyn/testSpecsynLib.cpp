@@ -26,6 +26,7 @@
 #include "../../src/specsyn/SpecsynLibNoWind.hpp"
 #include "../../src/tracks/TrackCommons.hpp"
 #include "../../src/utils/Constants.hpp"
+#include "../../src/utils/MiscUtils.hpp"
 #include "testSpecsynLib.hpp"
 #include <algorithm>
 #include <array>
@@ -84,7 +85,7 @@ namespace
 static auto testSpecSuccess() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
     const double logTeff = std::log10(5772.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -137,7 +138,7 @@ static auto testSpecSuccess() -> int
 static auto testSpecOOBThrow() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
     const double logTeff = std::log10(15000.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -159,7 +160,7 @@ static auto testSpecOOBThrow() -> int
 static auto testSpecOOBSilent() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::silent> lib(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
     const double logTeff = std::log10(15000.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -203,7 +204,7 @@ static auto testSpecOOBSilent() -> int
 static auto testSpecTlustySuccess() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-        "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+        "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, {}, testControls);
 
     const double logTeff = std::log10(28750.0);
     const auto props = makeStarData(15.0, 5.278432762001573, logTeff);
@@ -264,7 +265,7 @@ static auto testSpecTlustySuccess() -> int
 static auto testResampleExactAndOOB() -> int
 {
     specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
     const double logTeff = std::log10(5772.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -386,7 +387,7 @@ static auto testResampleExactAndOOB() -> int
 static auto testResampleAllOutOfRange() -> int
 {
     specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
     const double logTeff = std::log10(5772.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -476,7 +477,7 @@ static auto testSpecCoerce() -> int
     // three populated corners
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::coerce> lib(
-            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, 0.0, 0.0, 0, testControls);
+            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, {}, testControls);
 
         std::vector<double> result;
         try
@@ -513,7 +514,7 @@ static auto testSpecCoerce() -> int
     // genuine gap
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, 0.0, 0.0, 0, testControls);
+            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, {}, testControls);
         try
         {
             [[maybe_unused]] const auto result = lib.spec(props, feh);
@@ -527,7 +528,7 @@ static auto testSpecCoerce() -> int
     // Under silent: the same query returns an empty spectrum
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::silent> lib(
-            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, 0.0, 0.0, 0, testControls);
+            coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, {}, testControls);
         std::vector<double> result;
         try
         {
@@ -586,7 +587,7 @@ static auto testSpecCoerceZeroWeight() -> int
     const auto props = makeStarData(mass, logL, logTeff);
 
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::coerce> lib(
-        coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, 0.0, 0.0, 0, testControls);
+        coerceSpectraName, 0.0, 0.0, 0.0, 0.0, 0.0, specsyn::defaultR, coerceRegistryName, {}, testControls);
 
     std::vector<double> result;
     try
@@ -626,9 +627,9 @@ static auto testMicroTurbDefault() -> int
     try
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> boszDefault(
-            spectraName, -3.0, 1.0, 0.0, 0.0, nan, 500, registryName, 0.0, 0.0, 0, testControls);
+            spectraName, -3.0, 1.0, 0.0, 0.0, nan, 500, registryName, {}, testControls);
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> boszExplicit(
-            spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+            spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
 
         const auto props = makeStarData(1.0, 0.0, std::log10(5772.0));
         if (boszDefault.spec(props, 0.1) != boszExplicit.spec(props, 0.1))
@@ -648,9 +649,9 @@ static auto testMicroTurbDefault() -> int
     try
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> tlustyDefault(
-            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, nan, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, nan, specsyn::defaultR, registryName, {}, testControls);
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> tlustyExplicit(
-            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 10.0, specsyn::defaultR, registryName, {}, testControls);
 
         const auto props = makeStarData(15.0, 5.278432762001573, std::log10(28750.0));
         if (tlustyDefault.spec(props, -1.2) != tlustyExplicit.spec(props, -1.2))
@@ -670,7 +671,7 @@ static auto testMicroTurbDefault() -> int
     try
     {
         [[maybe_unused]] const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> tlustyWrongMicro(
-            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 0.0, specsyn::defaultR, registryName, 0.0, 0.0, 0, testControls);
+            "TLUSTY_test", -3.0, 1.0, 0.0, 0.0, 0.0, specsyn::defaultR, registryName, {}, testControls);
         std::cerr << "testSpecsynLib: expected constructing TLUSTY_test with "
             "microTurb = 0 (BOSZ_test's default, not its own) to fail, but it "
             "did not\n";
@@ -688,8 +689,8 @@ static auto testMicroTurbDefault() -> int
 // point-sampling, which can badly misrepresent this comparison
 // whenever downsampling happens to skip over a narrow spectral
 // feature entirely. Builds two copies of the same library: one at
-// its native resolution, and one resampled (via the wlMin/wlMax/nWl
-// constructor arguments) onto just 64 points spanning that same
+// its native resolution, and one resampled (via the wl constructor
+// argument) onto just 64 log-spaced points spanning that same
 // wavelength range. Computes the same star's spectrum from both, and
 // compares their own (trapezoidal-rule) integrated flux -- which
 // should stay close between the two despite the 64-point grid having
@@ -698,13 +699,13 @@ static auto testMicroTurbDefault() -> int
 static auto testResampleFluxConservation() -> int
 {
     specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libNative(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
     const auto wlNative = libNative.wl();
 
     constexpr std::size_t nWlCoarse = 64;
     specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libCoarse(
         spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName,
-        wlNative.front(), wlNative.back(), nWlCoarse, testControls);
+        utils::logspace(wlNative.front(), wlNative.back(), nWlCoarse), testControls);
 
     const double logTeff = std::log10(5772.0);
     const auto props = makeStarData(1.0, 0.0, logTeff);
@@ -752,35 +753,44 @@ static auto testResampleFluxConservation() -> int
     return 0;
 }
 
-// Check that requesting nWl alone (wlMin = wlMax = 0, the "not
-// supplied" sentinel) falls back to this library's own native
-// wavelength range -- the same range a default (nWl = 0) construction
-// reads from disk -- at the requested point count
-static auto testResampleNWlOnly() -> int
+// Check that an explicit, non-uniform wl grid (like one refined
+// around a narrowband filter by refineWlGrid) is used exactly as
+// given, and that a malformed one is rejected before any library
+// data is read
+static auto testResampleExplicitWl() -> int
 {
     const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libNative(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, {}, testControls);
     const auto& wlNative = libNative.wl();
 
-    constexpr std::size_t nWlRequested = 37;
-    const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libNWlOnly(
-        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName,
-        0.0, 0.0, nWlRequested, testControls);
-    const auto& wlNWlOnly = libNWlOnly.wl();
+    // A coarse grid over the native range, with one stretch of it
+    // much more finely sampled than the rest
+    std::vector<double> wlIn = utils::logspace(wlNative.front(), wlNative.back(), 20);
+    const double lo = wlIn.at(9);
+    const double hi = wlIn.at(10);
+    const auto fine = utils::logspace(lo, hi, 15);
+    wlIn.erase(wlIn.begin() + 9, wlIn.begin() + 11);
+    wlIn.insert(wlIn.begin() + 9, fine.begin(), fine.end());
 
-    if (wlNWlOnly.size() != nWlRequested)
+    const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libExplicit(
+        spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName, wlIn, testControls);
+    if (libExplicit.wl() != wlIn)
     {
-        std::cerr << "testSpecsynLib: nWl-only resample expected "
-            << nWlRequested << " wavelength points, got " << wlNWlOnly.size() << "\n";
+        std::cerr << "testSpecsynLib: explicit non-uniform wl grid was not "
+            "used exactly as given\n";
         return 1;
     }
-    if (wlNWlOnly.front() != wlNative.front() || wlNWlOnly.back() != wlNative.back())
+
+    try
     {
-        std::cerr << "testSpecsynLib: nWl-only resample expected the native "
-            "wavelength range [" << wlNative.front() << ", " << wlNative.back()
-            << "], got [" << wlNWlOnly.front() << ", " << wlNWlOnly.back() << "]\n";
+        const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> libBad(
+            spectraName, -3.0, 1.0, 0.0, 0.0, 0.0, 500, registryName,
+            std::vector<double>{ 5000.0, 4000.0 }, testControls);
+        std::cerr << "testSpecsynLib: expected a decreasing wl grid to throw "
+            "std::invalid_argument, but it did not\n";
         return 1;
     }
+    catch (const std::invalid_argument&) { } // expected
 
     return 0;
 }
@@ -819,7 +829,7 @@ static auto testSpecAfeInterp() -> int
     // --- interpolating path ---
     {
         const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-            spectraName, fehMin, fehMax, 0.375, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+            spectraName, fehMin, fehMax, 0.375, 0.0, 0.0, 500, registryName, {}, testControls);
 
         std::vector<double> result;
         try
@@ -857,7 +867,7 @@ static auto testSpecAfeInterp() -> int
         try
         {
             const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-                spectraName, fehMin, fehMax, 0.25, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+                spectraName, fehMin, fehMax, 0.25, 0.0, 0.0, 500, registryName, {}, testControls);
             const auto result = lib.spec(props, feh);
             if (result.size() != lib.wl().size())
             {
@@ -890,7 +900,7 @@ static auto testSpecAfeInterp() -> int
         try
         {
             [[maybe_unused]] const specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise> lib(
-                spectraName, fehMin, fehMax, 0.75, 0.0, 0.0, 500, registryName, 0.0, 0.0, 0, testControls);
+                spectraName, fehMin, fehMax, 0.75, 0.0, 0.0, 500, registryName, {}, testControls);
             std::cerr << "testSpecsynLib: afeInterp: expected constructor to throw "
                 "for afe=0.75 (above library's maximum 0.50), but it did not\n";
             return 1;
@@ -911,7 +921,7 @@ auto testSpecsynLib() -> int
     result += testResampleExactAndOOB();
     result += testResampleAllOutOfRange();
     result += testResampleFluxConservation();
-    result += testResampleNWlOnly();
+    result += testResampleExplicitWl();
     result += testMicroTurbDefault();
     result += testSpecCoerce();
     result += testSpecCoerceZeroWeight();

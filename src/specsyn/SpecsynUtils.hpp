@@ -11,6 +11,7 @@
 
 #include "../tracks/TrackCommons.hpp"
 #include "SpecsynCommons.hpp"
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <toml.hpp>
@@ -135,6 +136,52 @@ namespace specsyn
         double microTurb = defaultMicroTurb,
         double r = defaultR,
         const std::string& registryName = defaultRegistry) -> std::vector<double>;
+
+    /**
+     * @brief Refine a wavelength grid so every given range contains at least a minimum number of points
+     * @param wl The wavelength grid to refine, in Angstrom; must be
+     *   strictly increasing and strictly positive, with at least 2
+     *   points (not checked here -- see Specsyn::checkWlGrid)
+     * @param ranges Wavelength ranges, {minimum, maximum} in Angstrom,
+     *   each of which should end up containing at least minPoints
+     *   points of the returned grid; typically the rest-frame
+     *   supports of a set of photometric filters
+     * @param minPoints The minimum number of grid points each range
+     *   should contain; 0 disables refinement entirely, returning wl
+     *   unchanged
+     * @return The refined grid, still strictly increasing, and still
+     *   spanning exactly [wl.front(), wl.back()]
+     * @throws std::invalid_argument if minPoints is 1 -- at least two
+     *   points are needed to span a range
+     * @details
+     * Every range is first clipped to [wl.front(), wl.back()], so
+     * that the grid's own extent never changes, and a range with
+     * zero width or no overlap with the grid at all after clipping
+     * is dropped. The clipped ranges are then processed one at a
+     * time: if a range's closed interval [lo, hi] already contains
+     * at least minPoints grid points it is left alone; otherwise
+     * every point inside it is removed and replaced by minPoints
+     * points logarithmically spaced from lo to hi inclusive
+     * (matching the logarithmic spacing of the default output grid).
+     * Since the removed interval is closed, no inserted point can
+     * duplicate a surviving one.
+     *
+     * Ranges are processed from widest to narrowest in log
+     * wavelength, ln(hi / lo), not in the order given (ties keep
+     * their order, so the result is deterministic). A refined
+     * range's spacing in ln(wavelength) is ln(hi / lo) /
+     * (minPoints - 1), so every range refined later in this order
+     * is spaced at least as finely as any refined before it: where
+     * a later range overlaps an earlier one, it can only ever
+     * replace points with more finely spaced ones, never coarser.
+     * Processing in the order given would not guarantee this -- a
+     * wide range processed after a narrow one it partly overlaps
+     * could replace part of the narrow range's refined points with
+     * its own coarser ones.
+     */
+    auto refineWlGrid(std::vector<double> wl,
+        const std::vector<std::pair<double, double>>& ranges,
+        std::size_t minPoints) -> std::vector<double>;
 
 } // namespace specsyn
 

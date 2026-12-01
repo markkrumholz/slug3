@@ -13,6 +13,7 @@
 #include "../src/io/SimControls.hpp"
 #include "../src/specsyn/SpecsynBlackbody.hpp"
 #include "../src/specsyn/SpecsynCommons.hpp"
+#include "../src/utils/MiscUtils.hpp"
 #include "../src/utils/UniqueIDManager.hpp"
 #include "hdf5.h" // NOLINT(misc-include-cleaner)
 #include "testSimCluster.hpp"
@@ -416,7 +417,7 @@ static auto referenceWlObs() -> std::vector<double>
 {
     const io::SimControls controls;
     return specsyn::SpecsynBlackbody(
-        specsyn::defaultWlMin, specsyn::defaultWlMax, specsyn::defaultNWl,
+        utils::logspace(specsyn::defaultWlMin, specsyn::defaultWlMax, specsyn::defaultNWl),
         controls).wlObs();
 }
 

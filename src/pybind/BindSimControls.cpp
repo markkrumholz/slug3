@@ -817,7 +817,22 @@ static constexpr std::string_view zPropertyDocstring = R"doc(The redshift.
 Applied by every Specsyn's and Extinct's own wlObs(). Any such object
 built by this SimControls reads this value live, not a snapshot, so
 assigning a new value takes effect the next time wlObs() is called --
-no need to rebuild anything.)doc";
+no need to rebuild anything. The one exception is
+``minFilterPoints``'s refinement of the wavelength grid, which is
+applied only once, when this SimControls is constructed: changing z
+afterward does not move the refined parts of an existing spectral
+synthesizer's grid to follow the filters.)doc";
+
+static constexpr std::string_view minFilterPointsPropertyDocstring =
+R"doc(The minimum number of wavelength grid points across each filter.
+
+Read-only: ``spectra.min_filter_points`` from the input deck, or 32 (the
+default) if it was not given; 0 means no refinement. When nonzero, the
+output wavelength grid built at construction was refined so that the
+rest-frame passband of every filter in ``phot.filters`` with a finite
+upper wavelength holds at least this many points (see ``refineWlGrid``). The refinement is applied only
+once, at construction; replacing ``filters`` or changing ``z`` afterward
+does not re-refine an existing spectral synthesizer's grid.)doc";
 
 static constexpr std::string_view modelNamePropertyDocstring =
 R"doc(The model name.
@@ -1855,6 +1870,9 @@ void bindSimControls(py::module_& m)
         .def_property_readonly("inputDeckStr",
                 &io::SimControls::inputDeckStr,
                 inputDeckStrPropertyDocstring.data())
+        .def_property_readonly("minFilterPoints",
+                &io::SimControls::minFilterPoints,
+                minFilterPointsPropertyDocstring.data())
         .def_property_readonly("strictInput",
                 &io::SimControls::strictInput,
                 strictInputPropertyDocstring.data())

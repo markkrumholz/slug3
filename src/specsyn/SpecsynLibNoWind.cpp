@@ -446,9 +446,7 @@ namespace specsyn
         const double microTurb,
         const double r,
         const std::string& registryName,
-        double wlMin,
-        double wlMax,
-        const std::size_t nWl,
+        const std::vector<double>& wl,
         const io::SimControls& controls) :
         SpecsynLib<Policy>(controls),
         FeH_(this->dim1_),
@@ -465,6 +463,8 @@ namespace specsyn
             getMicroDefault(spectraName, registryName) : microTurb),
         r_(r)
     {
+        Specsyn::checkWlGrid(wl, "SpecsynLibNoWind");
+
         this->setRequestedFehRange(fehMin, fehMax);
 
         // Step 1: find the set of spectra matching the input criteria
@@ -616,21 +616,8 @@ namespace specsyn
         // NOLINTEND(misc-include-cleaner)
 
         // If the caller requested an explicit output grid rather than
-        // this library's own native one, resample onto it now. wlMin
-        // == 0 here means only nWl was actually requested (wlMin/
-        // wlMax are still at SimControls::readSpectra's "not supplied"
-        // sentinel), so fall back to this library's own just-read
-        // native range in that case, keeping the caller's requested
-        // point count.
-        if (nWl != 0)
-        {
-            if (wlMin == 0.0)
-            {
-                wlMin = this->wl_.front();
-                wlMax = this->wl_.back();
-            }
-            this->resample(utils::logspace(wlMin, wlMax, nWl));
-        }
+        // this library's own native one, resample onto it now
+        if (!wl.empty()) { this->resample(wl); }
     }
 
     template <OOBPolicy Policy>

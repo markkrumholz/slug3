@@ -3,9 +3,10 @@
  * @author Mark Krumholz
  * @brief Unit tests for the SpecsynUtils functions.
  * @details
- * This file contains unit tests for the parseRegistry and
- * findMatchingSpectra functions declared in SpecsynUtils.hpp. The
- * tests use a small spectra registry and HDF5 file stored under
+ * This file contains unit tests for the parseRegistry,
+ * findMatchingSpectra, getMicroDefault, and refineWlGrid functions
+ * declared in SpecsynUtils.hpp. The registry tests use a small
+ * spectra registry and HDF5 file stored under
  * tests/specsyn/assets so that they can run without access to the
  * full-size BOSZ library under data/spectra, which is too large to
  * store in the repository.
@@ -14,11 +15,17 @@
  */
 
 #include "../../src/specsyn/SpecsynUtils.hpp"
+#include "../../src/utils/MiscUtils.hpp"
 #include "testSpecsynUtils.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <exception>
+#include <functional>
 #include <iostream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -291,6 +298,191 @@ static auto testGetMicroDefault() -> int
     return 0;
 }
 
+namespace
+{
+    // Number of points of wl in the closed interval [lo, hi]
+    auto countInRange(const std::vector<double>& wl, const double lo, const double hi) -> std::size_t
+    {
+        return static_cast<std::size_t>(std::ranges::count_if(wl,
+            [lo, hi](const double x) -> bool { return x >= lo && x <= hi; }));
+    }
+
+    // True if wl is strictly increasing
+    auto strictlyIncreasing(const std::vector<double>& wl) -> bool
+    {
+        return std::ranges::adjacent_find(wl, std::greater_equal<>{}) == wl.end();
+    }
+} // namespace
+
+/**
+ * @brief Unit test for refineWlGrid's handling of a single range
+ * @return Number of failed checks
+ * @details
+ * Checks that refineWlGrid: returns its input unchanged when
+ * minPoints is 0, or when the range already holds enough points;
+ * replaces the points in a range narrower than one grid cell with
+ * exactly minPoints log-spaced points, landing exactly on the range's
+ * own endpoints, without disturbing any point outside it; clips a
+ * range that extends past either end of the grid (including one
+ * starting at 0, like a Q(*) filter's) to the grid's own extent,
+ * never extending the grid itself; ignores a range entirely outside
+ * the grid; and rejects minPoints = 1.
+ */
+static auto testRefineWlGridSingle() -> int
+{
+    int result = 0;
+    const auto wl = utils::logspace(1000.0, 10000.0, 21);
+
+    // minPoints == 0: no refinement at all
+    if (specsyn::refineWlGrid(wl, { { 6550.0, 6575.0 } }, 0) != wl)
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid changed the grid with minPoints = 0\n";
+        ++result;
+    }
+
+    // A range already holding at least minPoints points: unchanged
+    if (specsyn::refineWlGrid(wl, { { 2000.0, 8000.0 } }, 5) != wl)
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid changed the grid for a "
+            "range that already held enough points\n";
+        ++result;
+    }
+
+    // A narrow range inside a single grid cell: gets exactly
+    // minPoints points, from lo to hi inclusive, and every point
+    // outside it survives untouched
+    constexpr double lo = 6550.0;
+    constexpr double hi = 6575.0;
+    constexpr std::size_t nMin = 12;
+    const auto refined = specsyn::refineWlGrid(wl, { { lo, hi } }, nMin);
+    if (countInRange(wl, lo, hi) != 0)
+    {
+        std::cerr << "testSpecsynUtils: test bug: expected no original grid "
+            "point inside [" << lo << ", " << hi << "]\n";
+        ++result;
+    }
+    if (countInRange(refined, lo, hi) != nMin || refined.size() != wl.size() + nMin ||
+        std::ranges::find(refined, lo) == refined.end() ||
+        std::ranges::find(refined, hi) == refined.end())
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid expected exactly " << nMin
+            << " points in [" << lo << ", " << hi << "], including both "
+            "endpoints, and " << wl.size() + nMin << " points in total; got "
+            << countInRange(refined, lo, hi) << " and " << refined.size() << "\n";
+        ++result;
+    }
+    if (!std::ranges::includes(refined, wl) || !strictlyIncreasing(refined))
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid did not preserve every "
+            "point outside the refined range, or is not strictly increasing\n";
+        ++result;
+    }
+
+    // Ranges reaching past either end of the grid, including one
+    // starting at 0: clipped to the grid's own extent
+    for (const auto& [rLo, rHi] : std::vector<std::pair<double, double>>{
+             { 0.0, 1050.0 }, { 500.0, 1050.0 }, { 9600.0, 20000.0 } })
+    {
+        const auto clipped = specsyn::refineWlGrid(wl, { { rLo, rHi } }, nMin);
+        const double cLo = std::max(rLo, wl.front());
+        const double cHi = std::min(rHi, wl.back());
+        if (clipped.front() != wl.front() || clipped.back() != wl.back() ||
+            countInRange(clipped, cLo, cHi) != nMin || !strictlyIncreasing(clipped))
+        {
+            std::cerr << "testSpecsynUtils: refineWlGrid did not clip the range ["
+                << rLo << ", " << rHi << "] to the grid's own extent\n";
+            ++result;
+        }
+    }
+
+    // A range entirely outside the grid: ignored
+    if (specsyn::refineWlGrid(wl, { { 20000.0, 30000.0 } }, nMin) != wl)
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid changed the grid for a "
+            "range entirely outside it\n";
+        ++result;
+    }
+
+    // minPoints == 1 can't span a range
+    try
+    {
+        [[maybe_unused]] const auto bad = specsyn::refineWlGrid(wl, { { lo, hi } }, 1);
+        std::cerr << "testSpecsynUtils: expected refineWlGrid to throw for minPoints = 1\n";
+        ++result;
+    }
+    catch (const std::invalid_argument&) { } // expected
+
+    return result;
+}
+
+/**
+ * @brief Unit test for refineWlGrid's handling of several overlapping ranges
+ * @return Number of failed checks
+ * @details
+ * Uses one wide range, one narrow range nested entirely inside it,
+ * and one narrow range only partly overlapping it, all narrower than
+ * a single cell of the starting grid so that every one of them needs
+ * refining. Checks that the result is the same whichever order the
+ * ranges are given in (since refineWlGrid sorts them widest first),
+ * that every range ends up holding at least minPoints points, and
+ * that no gap between two consecutive points inside a range is
+ * coarser than that range's own refined spacing,
+ * ln(hi / lo) / (minPoints - 1) -- i.e. that a later, narrower range
+ * never left an earlier, wider one with coarser sampling than it was
+ * refined to.
+ */
+static auto testRefineWlGridOverlap() -> int
+{
+    int result = 0;
+    const auto wl = utils::logspace(1000.0, 10000.0, 10);
+    constexpr std::size_t nMin = 10;
+    const std::pair<double, double> wide{ 3000.0, 3300.0 };
+    const std::pair<double, double> nested{ 3100.0, 3120.0 };
+    const std::pair<double, double> partial{ 3250.0, 3400.0 };
+
+    const auto wideFirst = specsyn::refineWlGrid(wl, { wide, nested, partial }, nMin);
+    const auto narrowFirst = specsyn::refineWlGrid(wl, { nested, partial, wide }, nMin);
+    if (wideFirst != narrowFirst)
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid gave different grids for "
+            "the same ranges in a different order\n";
+        ++result;
+    }
+    if (!strictlyIncreasing(wideFirst))
+    {
+        std::cerr << "testSpecsynUtils: refineWlGrid of overlapping ranges is "
+            "not strictly increasing\n";
+        ++result;
+    }
+
+    for (const auto& [lo, hi] : { wide, nested, partial })
+    {
+        if (countInRange(wideFirst, lo, hi) < nMin)
+        {
+            std::cerr << "testSpecsynUtils: refineWlGrid left only "
+                << countInRange(wideFirst, lo, hi) << " points in [" << lo
+                << ", " << hi << "], fewer than " << nMin << "\n";
+            ++result;
+        }
+        const double maxGap = std::log(hi / lo) / static_cast<double>(nMin - 1);
+        for (std::size_t i = 0; i + 1 < wideFirst.size(); ++i)
+        {
+            const double a = wideFirst.at(i);
+            const double b = wideFirst.at(i + 1);
+            if (a >= lo && b <= hi && std::log(b / a) > maxGap * (1.0 + 1.0e-9))
+            {
+                std::cerr << "testSpecsynUtils: refineWlGrid left a gap of "
+                    << std::log(b / a) << " in ln(wl) between " << a << " and "
+                    << b << ", coarser than [" << lo << ", " << hi
+                    << "]'s own refined spacing " << maxGap << "\n";
+                ++result;
+            }
+        }
+    }
+
+    return result;
+}
+
 auto testSpecsynUtils() -> int
 {
     int result = 0;
@@ -298,5 +490,7 @@ auto testSpecsynUtils() -> int
     result += testFindMatchingSpectra();
     result += testFindMatchingSpectraTiedFeh();
     result += testGetMicroDefault();
+    result += testRefineWlGridSingle();
+    result += testRefineWlGridOverlap();
     return result;
 }

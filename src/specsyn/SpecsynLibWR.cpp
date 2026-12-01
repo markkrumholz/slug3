@@ -12,7 +12,6 @@
 #include "../tracks/TrackCommons.hpp"
 #include "../utils/Constants.hpp"
 #include "../utils/HDF5Utils.hpp"
-#include "../utils/MiscUtils.hpp"
 #include "Specsyn.hpp"
 #include "SpecsynCommons.hpp"
 #include "SpecsynLib.hpp"
@@ -257,15 +256,15 @@ namespace specsyn
         const double fehMin,
         const double fehMax,
         const std::string& registryName,
-        double wlMin,
-        double wlMax,
-        const std::size_t nWl,
+        const std::vector<double>& wl,
         const io::SimControls& controls) :
         SpecsynLib<Policy>(controls),
         FeH_(this->dim1_),
         logRt_(this->dim2_),
         logTeff_(this->dim3_)
     {
+        Specsyn::checkWlGrid(wl, "SpecsynLibWR");
+
         this->setRequestedFehRange(fehMin, fehMax);
 
         // Determine which WR subtype this library covers from
@@ -401,13 +400,13 @@ namespace specsyn
         // wavelength grid -- unlike SpecsynLibNoWind's single shared
         // grid, every PoWR model has its own distinct wavelength
         // sampling (see fetch_powr.py), so there is no single grid to
-        // read once here. Read unconditionally regardless of nWl:
+        // read once here. Read unconditionally regardless of wl:
         // even when the caller has requested an explicit output grid
-        // (nWl != 0), step 6 below still needs each populated point's
+        // (wl non-empty), step 6 below still needs each populated point's
         // own native wavelength grid to interpolate its flux from,
         // just onto the caller's commonWl instead of a native-derived
         // one -- only step 5's own derivation of commonWl actually
-        // differs on nWl.
+        // differs on wl.
         using SpectraGrid = typename SpecsynLib<Policy>::SpectraGrid;
         this->spectra_.assign(nfeh * nrt * nteff, std::vector<double>{});
         this->grid_ = SpectraGrid(this->spectra_.data(), nfeh, nrt, nteff);
@@ -446,12 +445,12 @@ namespace specsyn
 
         // Step 5: build a single common wavelength grid spanning every
         // populated point's own native grid -- unless the caller
-        // requested an explicit output grid (nWl != 0), in which case
-        // commonWl is simply nWl points log-spaced from wlMin to
-        // wlMax instead, and step 6 below resamples every populated
-        // point onto it exactly as it would onto a native-derived grid
+        // requested an explicit output grid (wl non-empty), in which
+        // case commonWl is simply wl itself, and step 6 below
+        // resamples every populated point onto it exactly as it would
+        // onto a native-derived grid
         std::vector<double> commonWl;
-        if (nWl == 0)
+        if (wl.empty())
         {
             std::vector<std::vector<double>> wlGrids;
             wlGrids.reserve(nfeh * nrt * nteff);
@@ -468,32 +467,7 @@ namespace specsyn
         }
         else
         {
-            // wlMin == 0 here means only nWl was actually requested
-            // (wlMin/wlMax are still at SimControls::readSpectra's
-            // "not supplied" sentinel), so fall back to the global
-            // range spanned by every populated point's own native
-            // wavelength grid -- the same grids the nWl == 0 branch
-            // above would otherwise have merged via makeCommonWlGrid
-            // -- keeping the caller's requested point count.
-            if (wlMin == 0.0)
-            {
-                double globalMin = std::numeric_limits<double>::infinity();
-                double globalMax = -std::numeric_limits<double>::infinity();
-                for (const auto& wave : waveTemp)
-                {
-                    if (wave.empty()) { continue; }
-                    globalMin = std::min(globalMin, wave.front());
-                    globalMax = std::max(globalMax, wave.back());
-                }
-                if (!std::isfinite(globalMin))
-                {
-                    throw std::runtime_error(
-                        "SpecsynLibWR: no populated grid points found for " + spectraName);
-                }
-                wlMin = globalMin;
-                wlMax = globalMax;
-            }
-            commonWl = utils::logspace(wlMin, wlMax, nWl);
+            commonWl = wl;
         }
 
         // Step 6: regrid every populated spectrum from its own native

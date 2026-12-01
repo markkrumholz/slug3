@@ -16,6 +16,7 @@
 #include "../src/pdfs/PDFSegmentLognormal.hpp"
 #include "../src/pdfs/PDFSegmentPowerlaw.hpp"
 #include "../src/specsyn/SpecsynBlackbody.hpp"
+#include "../src/specsyn/SpecsynCommons.hpp"
 #include "../src/specsyn/SpecsynLibNoWind.hpp"
 #include "../src/tracks/Tracks3D.hpp"
 #include "../src/utils/ParseUtils.hpp"
@@ -3545,7 +3546,7 @@ static auto testSimControlsSetSpecsynRejectsNarrowerFeh() -> int
         {
             return std::make_unique<specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise>>(
                 "BOSZ_test", fehMin, fehMax, 0.0, 0.0, 0.0, specsyn::defaultR, registry,
-                0.0, 0.0, 0, sim);
+                std::vector<double>{}, sim);
         };
 
         // Narrower than the installed synthesizer: rejected
@@ -3568,7 +3569,7 @@ static auto testSimControlsSetSpecsynRejectsNarrowerFeh() -> int
 
         // The same range, then an unbounded one: accepted
         sim.setSpecsyn(bosz(curMin, curMax));
-        sim.setSpecsyn(std::make_unique<specsyn::SpecsynBlackbody>(3000.0, 9000.0, 50, sim));
+        sim.setSpecsyn(std::make_unique<specsyn::SpecsynBlackbody>(utils::logspace(3000.0, 9000.0, 50), sim));
 
         // With none installed, a replacement must cover fehDist()
         sim.setSpecsyn(nullptr);
@@ -3737,7 +3738,7 @@ static auto testSimControlsSetFeHRejectsBeyondSpecsynYields() -> int
         {
             return std::make_unique<specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise>>(
                 "BOSZ_test", fehMin, fehMax, 0.0, 0.0, 0.0, specsyn::defaultR, specRegistry,
-                0.0, 0.0, 0, sim);
+                std::vector<double>{}, sim);
         };
         auto expectRejected = [&](const char* label) -> bool
         {
@@ -3798,7 +3799,7 @@ static auto testSimControlsSettersRejectMismatchedControls() -> int
     io::SimControls sim2(inputDeck);
 
     {
-        auto badSpecsyn = std::make_unique<specsyn::SpecsynBlackbody>(3000.0, 9000.0, 50, sim1);
+        auto badSpecsyn = std::make_unique<specsyn::SpecsynBlackbody>(utils::logspace(3000.0, 9000.0, 50), sim1);
         try
         {
             sim2.setSpecsyn(std::move(badSpecsyn));
@@ -4843,6 +4844,152 @@ static auto testSimControlsHasSNFeH() -> int
     return result;
 }
 
+// Verify spectra.min_filter_points: the output wavelength grid is
+// refined across every filter in phot.filters with a finite upper
+// end (in the rest frame, so shifted by 1 / (1 + z)), left alone
+// across a filter that already has enough points or that reaches to
+// infinite wavelength, refined to specsyn::defaultMinFilterPoints
+// when the key is absent, and left exactly at its default logspace
+// grid when the key is 0; an invalid value, or filters with no
+// spectral synthesizer at all, are rejected.
+static auto testSimControlsMinFilterPoints() -> int
+{
+    const std::string fileName = "tests/core/assets/testCluster.in";
+    constexpr double filtLo = 6555.0;
+    constexpr double filtHi = 6570.0;
+    constexpr long long nMin = 20;
+    const auto baseWl = utils::logspace(specsyn::defaultWlMin, specsyn::defaultWlMax, specsyn::defaultNWl);
+    const auto countIn = [](const std::vector<double>& wl, const double lo, const double hi) -> long long
+    {
+        return std::ranges::count_if(wl, [lo, hi](const double x) -> bool { return x >= lo && x <= hi; });
+    };
+
+    // Build a deck from testCluster.in (spectra.model = "blackbody",
+    // default grid) with the given filters and spectra overrides
+    const auto makeDeck = [&fileName](const std::vector<std::string>& filters,
+        const std::optional<long long> minPts, const double z) -> toml::table
+    {
+        toml::table deck = toml::parse_file(fileName);
+        toml::array filterArr;
+        for (const auto& f : filters) { filterArr.push_back(f); }
+        deck.insert_or_assign("phot", toml::table{ { "filters", filterArr } });
+        auto* spectra = deck.at_path("spectra").as_table();
+        if (minPts.has_value()) { spectra->insert_or_assign("min_filter_points", minPts.value()); }
+        if (z != 0.0) { spectra->insert_or_assign("z", z); }
+        return deck;
+    };
+
+    int result = 0;
+    try
+    {
+        // Key absent: refined to the default minimum
+        {
+            const io::SimControls sim(makeDeck({ "ideal_energy_6555_6570" }, std::nullopt, 0.0));
+            const auto nDefault = static_cast<long long>(specsyn::defaultMinFilterPoints);
+            if (sim.minFilterPoints() != specsyn::defaultMinFilterPoints ||
+                countIn(sim.specsyn()->wl(), filtLo, filtHi) != nDefault)
+            {
+                std::cerr << "testSimControls: minFilterPoints: expected the grid refined "
+                    "to the default " << nDefault << " points across the filter when "
+                    "spectra.min_filter_points is absent, got "
+                    << countIn(sim.specsyn()->wl(), filtLo, filtHi) << "\n";
+                ++result;
+            }
+        }
+
+        // Key 0: refinement disabled, so the grid is exactly the
+        // default logspace grid
+        {
+            const io::SimControls sim(makeDeck({ "ideal_energy_6555_6570" }, 0LL, 0.0));
+            if (sim.minFilterPoints() != 0 || sim.specsyn()->wl() != baseWl)
+            {
+                std::cerr << "testSimControls: minFilterPoints: expected the default, "
+                    "unrefined grid when spectra.min_filter_points = 0\n";
+                ++result;
+            }
+        }
+
+        // A narrow filter gets exactly nMin points; Q(HI) (from 0 to
+        // the 912 Angstrom edge, already holding far more than nMin
+        // points of the default grid) and a filter reaching to
+        // infinity (whose finite part, clipped to the grid, would
+        // otherwise need refining) are both left alone
+        {
+            const io::SimControls sim(makeDeck(
+                { "ideal_energy_6555_6570", "Q(HI)", "ideal_phot_99000_inf" }, nMin, 0.0));
+            const auto& wl = sim.specsyn()->wl();
+            const long long nRemoved = countIn(baseWl, filtLo, filtHi);
+            if (sim.minFilterPoints() != static_cast<unsigned long>(nMin) ||
+                countIn(wl, filtLo, filtHi) != nMin ||
+                static_cast<long long>(wl.size()) != static_cast<long long>(baseWl.size()) - nRemoved + nMin ||
+                std::ranges::find(wl, filtLo) == wl.end() || std::ranges::find(wl, filtHi) == wl.end())
+            {
+                std::cerr << "testSimControls: minFilterPoints: expected exactly " << nMin
+                    << " points across [" << filtLo << ", " << filtHi << "], including "
+                    "both edges, and every other point of the default grid unchanged; got "
+                    << countIn(wl, filtLo, filtHi) << " points across the filter and "
+                    << wl.size() << " in total\n";
+                ++result;
+            }
+            if (countIn(wl, 99000.0, specsyn::defaultWlMax) != countIn(baseWl, 99000.0, specsyn::defaultWlMax))
+            {
+                std::cerr << "testSimControls: minFilterPoints: expected a filter with "
+                    "no finite upper wavelength to be skipped\n";
+                ++result;
+            }
+        }
+
+        // With a redshift, the refined stretch moves to the filter's
+        // rest-frame passband
+        {
+            constexpr double z = 1.0;
+            const io::SimControls sim(makeDeck({ "ideal_energy_6555_6570" }, nMin, z));
+            const auto& wl = sim.specsyn()->wl();
+            if (countIn(wl, filtLo / (1.0 + z), filtHi / (1.0 + z)) != nMin)
+            {
+                std::cerr << "testSimControls: minFilterPoints: expected " << nMin
+                    << " points across the filter's rest-frame passband at z = " << z
+                    << ", got " << countIn(wl, filtLo / (1.0 + z), filtHi / (1.0 + z)) << "\n";
+                ++result;
+            }
+        }
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "testSimControls: minFilterPoints: unexpected exception: "
+            << error.what() << "\n";
+        return result + 1;
+    }
+
+    // min_filter_points = 1, or negative, is rejected
+    for (const long long bad : { 1LL, -5LL })
+    {
+        try
+        {
+            const io::SimControls sim(makeDeck({ "ideal_energy_6555_6570" }, bad, 0.0));
+            std::cerr << "testSimControls: minFilterPoints: expected "
+                "spectra.min_filter_points = " << bad << " to be rejected\n";
+            ++result;
+        }
+        catch (const std::runtime_error&) { } // expected
+    }
+
+    // Filters with no spectral synthesizer are still rejected, now
+    // that filters are read before spectra
+    try
+    {
+        toml::table deck = makeDeck({ "ideal_energy_6555_6570" }, std::nullopt, 0.0);
+        deck.erase("spectra");
+        const io::SimControls sim(deck);
+        std::cerr << "testSimControls: minFilterPoints: expected phot.filters with "
+            "no spectra.model to be rejected\n";
+        ++result;
+    }
+    catch (const std::runtime_error&) { } // expected
+
+    return result;
+}
+
 auto testSimControls() -> int
 {
     int result = 0;
@@ -4864,6 +5011,7 @@ auto testSimControls() -> int
     result += testSimControlsPhysicsGalaxy();
     result += testSimControlsFCluster();
     result += testSimControlsNoSpectraModel();
+    result += testSimControlsMinFilterPoints();
     result += testSimControlsNebularDefaultNoSpectra();
     result += testSimControlsNebularExplicitNoSpectra();
     result += testSimControlsNebularDefaultWithSpectra();

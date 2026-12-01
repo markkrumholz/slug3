@@ -46,28 +46,24 @@ namespace specsyn
 
         /**
          * @brief Construct a SpecsynBlackbody
-         * @param wlMin Minimum wavelength of the output grid, in
-         *   Angstrom; if 0 (the default), used as a flag to fall back
-         *   on this class's own default range -- see @details
-         * @param wlMax Maximum wavelength of the output grid, in
-         *   Angstrom; see wlMin
-         * @param nWl Number of points in the output grid; if 0 (the
-         *   default), used as a flag to fall back on this class's own
-         *   default range and point count -- see @details
+         * @param wl Output wavelength grid, in Angstrom; must be
+         *   empty, or else have at least 2 points, all strictly
+         *   positive and strictly increasing (see
+         *   Specsyn::checkWlGrid). An empty vector is a flag to fall
+         *   back on this class's own default grid -- see @details
          * @param controls Simulation controls; forwarded unchanged to
          *   Specsyn's own constructor -- see its comment
+         * @throws std::invalid_argument if wl is non-empty but fails
+         *   Specsyn::checkWlGrid
          * @details
-         * If nWl is 0, wlMin and wlMax are ignored (whatever they
-         * were passed as) and wl_ is instead set to a grid of
-         * nWlDefault points, logarithmically spaced from hc / (10 Ry)
-         * to hc / (0.01 Ry). If nWl is nonzero but wlMin is 0 (nWl
-         * alone was requested, without an explicit range), wl_ is a
-         * grid of nWl points spanning that same default range
-         * instead. Otherwise wl_ is a grid of nWl points,
-         * logarithmically spaced from wlMin to wlMax.
+         * If wl is empty, wl_ is set to a grid of nWlDefault points,
+         * logarithmically spaced from hc / (10 Ry) to hc / (0.01 Ry).
+         * Otherwise wl_ is simply a copy of wl -- which need not be
+         * uniformly spaced in either wavelength or log wavelength
+         * (e.g. one refined around a set of narrowband filters, see
+         * refineWlGrid).
          */
-        explicit SpecsynBlackbody(double wlMin, double wlMax,
-            std::size_t nWl,
+        explicit SpecsynBlackbody(const std::vector<double>& wl,
             const io::SimControls& controls);
 
         /**

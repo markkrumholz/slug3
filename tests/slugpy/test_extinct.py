@@ -30,6 +30,7 @@ import gc
 import pathlib
 
 import h5py
+import numpy as np
 import pytest
 from slugpy._slug import Extinct, SimControls, SpecsynBlackbody
 
@@ -58,7 +59,7 @@ def wide_controls(raw_curve):
     wl_raw, _ = raw_curve
     lo, hi = wl_raw[0] - 500.0, wl_raw[-1] + 500.0
     controls = SimControls(CLUSTER_DECK)
-    controls.setSpecsyn(SpecsynBlackbody(lo, hi, 200, controls))
+    controls.setSpecsyn(SpecsynBlackbody(np.geomspace(lo, hi, 200).tolist(), controls))
     return controls
 
 

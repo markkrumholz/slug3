@@ -34,6 +34,7 @@
 #include "../../src/specsyn/SpecsynLibWR.hpp"
 #include "../../src/tracks/TrackCommons.hpp"
 #include "../../src/utils/Constants.hpp"
+#include "../../src/utils/MiscUtils.hpp"
 #include "testSpecsynLibWR.hpp"
 #include <algorithm>
 #include <array>
@@ -129,7 +130,7 @@ namespace
 static auto testSpecWNESuccess() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.7, 4.7, 3e-5);
 
@@ -184,7 +185,7 @@ static auto testSpecWNESuccess() -> int
 static auto testSpecTypeMismatchThrow() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.7, 4.0, 3e-5, 0.2);
 
@@ -205,7 +206,7 @@ static auto testSpecTypeMismatchThrow() -> int
 static auto testSpecTypeMismatchSilent() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::silent> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.7, 4.0, 3e-5, 0.2);
 
@@ -245,7 +246,7 @@ static auto testSpecTypeMismatchSilent() -> int
 static auto testSpecLogRtClamped() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.0, 4.7, 1e-4);
 
@@ -294,7 +295,7 @@ static auto testSpecLogRtClamped() -> int
 static auto testSpecTeffGridBoundsThrow() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.0, 6.0, 1e-4);
 
@@ -316,7 +317,7 @@ static auto testSpecTeffGridBoundsThrow() -> int
 static auto testSpecTeffGridBoundsSilent() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::silent> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.0, 6.0, 1e-4);
 
@@ -359,7 +360,7 @@ static auto testSpecWNLSuccess(
     const double expectedPeakWl, const std::string& label) -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        wnlSpectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        wnlSpectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.7, 4.7, 3e-5, 0.7, 0.0, 0.01, hSurf);
 
@@ -423,7 +424,7 @@ static auto testSpecWNLSuccess(
 static auto testSpecWNLTypeMismatchThrow(const std::string& wnlSpectraName) -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        wnlSpectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        wnlSpectraName, -3.0, 1.0, registryName, {}, testControls);
 
     const auto props = makeWRStarData(20.0, 5.7, 4.0, 3e-5, 0.2);
 
@@ -603,37 +604,22 @@ static auto testGetWRTypeHRichGuard() -> int
     return result;
 }
 
-// Check that requesting nWl alone (wlMin = wlMax = 0, the "not
-// supplied" sentinel) falls back to the global wavelength range
-// spanned by every populated grid point's own native grid, at the
-// requested point count. makeCommonWlGrid's own result spans the full
-// union of its input grids' ranges (see its own doc), so a default
-// (nWl = 0) construction's wl() front/back already is that same
-// global range, giving an independent value to check against without
-// duplicating the sweep this test is meant to exercise.
-static auto testNWlOnly() -> int
+// Check that an explicit wl grid is used exactly as given, in place
+// of the common grid a default (empty wl) construction derives from
+// every populated grid point's own native grid
+static auto testExplicitWl() -> int
 {
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> libNative(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, testControls);
+        spectraName, -3.0, 1.0, registryName, {}, testControls);
     const auto& wlNative = libNative.wl();
 
-    constexpr std::size_t nWlRequested = 37;
-    const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> libNWlOnly(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, nWlRequested, testControls);
-    const auto& wlNWlOnly = libNWlOnly.wl();
-
-    if (wlNWlOnly.size() != nWlRequested)
+    const auto wlIn = utils::logspace(wlNative.front(), wlNative.back(), 37);
+    const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> libExplicit(
+        spectraName, -3.0, 1.0, registryName, wlIn, testControls);
+    if (libExplicit.wl() != wlIn)
     {
-        std::cerr << "testSpecsynLibWR: nWl-only construction expected "
-            << nWlRequested << " wavelength points, got " << wlNWlOnly.size() << "\n";
-        return 1;
-    }
-    if (wlNWlOnly.front() != wlNative.front() || wlNWlOnly.back() != wlNative.back())
-    {
-        std::cerr << "testSpecsynLibWR: nWl-only construction expected the "
-            "native-derived wavelength range [" << wlNative.front() << ", "
-            << wlNative.back() << "], got [" << wlNWlOnly.front() << ", "
-            << wlNWlOnly.back() << "]\n";
+        std::cerr << "testSpecsynLibWR: explicit wl grid was not used "
+            "exactly as given\n";
         return 1;
     }
 
@@ -699,7 +685,7 @@ static auto testRawLogRtWindModels() -> int
     for (const auto& c : cases)
     {
         const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-            spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, *c.controls_);
+            spectraName, -3.0, 1.0, registryName, {}, *c.controls_);
         const auto rawLogRt = rawLogRtFromOOBMessage(lib, props);
         if (!rawLogRt.has_value())
         {
@@ -734,7 +720,7 @@ static auto testSpecZeroWindSucceeds() -> int
             &controlsWithWinds<feedback::WRwindModel::none_>() })
     {
         const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-            spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, *controls);
+            spectraName, -3.0, 1.0, registryName, {}, *controls);
         const auto props = makeWRStarData(20.0, 5.7, 4.7, 3e-5);
         std::vector<double> spectrum;
         try
@@ -778,7 +764,7 @@ static auto testSpecNegativeZThrows() -> int
     int result = 0;
 
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        "POWR_WC_test", -3.0, 1.0, registryName, 0.0, 0.0, 0, nlControls);
+        "POWR_WC_test", -3.0, 1.0, registryName, {}, nlControls);
     try
     {
         const auto spectrum = lib.spec(goodProps, -0.5);
@@ -820,7 +806,7 @@ static auto testSpecNegativeZThrows() -> int
     };
     result += expectThrow(lib, "raise");
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::silent> silentLib(
-        "POWR_WC_test", -3.0, 1.0, registryName, 0.0, 0.0, 0, nlControls);
+        "POWR_WC_test", -3.0, 1.0, registryName, {}, nlControls);
     result += expectThrow(silentLib, "silent");
     return result;
 }
@@ -842,7 +828,7 @@ static auto testSpecInfiniteLogRt() -> int
 {
     const auto& nlControls = controlsWithWinds<feedback::WRwindModel::nugisLamers00_>();
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        spectraName, -3.0, 1.0, registryName, 0.0, 0.0, 0, nlControls);
+        spectraName, -3.0, 1.0, registryName, {}, nlControls);
     constexpr double starLuminosity = 501187.23362727246 * solarLuminosity; // 10^5.7 Lsun
 
     // A spectrum must be full size, all finite, and peak (in wl *
@@ -921,7 +907,7 @@ static auto testSpecForceSelectsNearestPoint() -> int
 {
     const auto& nlControls = controlsWithWinds<feedback::WRwindModel::nugisLamers00_>();
     const specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise> lib(
-        "POWR_WNE_SPARSE_test", -3.0, 1.0, registryName, 0.0, 0.0, 0, nlControls);
+        "POWR_WNE_SPARSE_test", -3.0, 1.0, registryName, {}, nlControls);
 
     // The fixture's own solar luminosity and SED width (see
     // make_powr_test_fixture.py's SOLAR_LUM and SIGMA)
@@ -1005,7 +991,7 @@ auto testSpecsynLibWR() -> int
     result += testGetWRTypeWNLHBuckets();
     result += testGetWRTypeOutOfRangeFallsThroughToNone();
     result += testGetWRTypeHRichGuard();
-    result += testNWlOnly();
+    result += testExplicitWl();
     result += testRawLogRtWindModels();
     result += testSpecZeroWindSucceeds();
     result += testSpecNegativeZThrows();

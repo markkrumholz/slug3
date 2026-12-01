@@ -21,26 +21,24 @@ static constexpr double angstromToCm = utils::Angstrom;
 static constexpr double cmToAngstrom = 1.0 / utils::Angstrom;
 
 specsyn::SpecsynBlackbody::SpecsynBlackbody(
-    double wlMin, double wlMax, std::size_t nWl,
+    const std::vector<double>& wl,
     const io::SimControls& controls) : Specsyn(controls)
 {
-    // nWl == 0 means neither a grid nor a point count was requested
-    // at all; nWl != 0 with wlMin == 0 means only nWl was requested
-    // (wlMin/wlMax are still at SimControls::readSpectra's "not
-    // supplied" sentinel) -- either way, wlMin/wlMax fall back to
-    // this class's own default range (photon energies from 10 Ry
-    // down to 0.01 Ry, converted from cm to Angstrom); nWl only falls
-    // back to nWlDefault in the former case, since supplying nWl
-    // alone is a valid, meaningful request (this class's own default
-    // range, but at a caller-chosen resolution) in its own right.
-    if (nWl == 0 || wlMin == 0.0)
-    {
-        wlMin = (planckH * speedOfLight / (10.0 * rydberg)) * cmToAngstrom;
-        wlMax = (planckH * speedOfLight / (0.01 * rydberg)) * cmToAngstrom;
-        if (nWl == 0) { nWl = nWlDefault; }
-    }
+    checkWlGrid(wl, "SpecsynBlackbody");
 
-    wl_ = utils::logspace(wlMin, wlMax, nWl);
+    // An empty wl means no grid was requested at all -- fall back to
+    // this class's own default range (photon energies from 10 Ry down
+    // to 0.01 Ry, converted from cm to Angstrom) at nWlDefault points
+    if (wl.empty())
+    {
+        const double wlMin = (planckH * speedOfLight / (10.0 * rydberg)) * cmToAngstrom;
+        const double wlMax = (planckH * speedOfLight / (0.01 * rydberg)) * cmToAngstrom;
+        wl_ = utils::logspace(wlMin, wlMax, nWlDefault);
+    }
+    else
+    {
+        wl_ = wl;
+    }
 }
 
 auto specsyn::SpecsynBlackbody::spec(const StarData& props, double /*feh*/) const -> std::vector<double>

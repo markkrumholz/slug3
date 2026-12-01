@@ -21,11 +21,13 @@
 #include "../specsyn/SpecsynLibChained.hpp"
 #include "../specsyn/SpecsynLibNoWind.hpp"
 #include "../specsyn/SpecsynLibWR.hpp"
+#include "../specsyn/SpecsynUtils.hpp"
 #include "../tracks/TrackCommons.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h> // NOLINT(misc-include-cleaner); needed for list/vector conversions
 #include <stdexcept>
@@ -145,6 +147,44 @@ max_iter : int
 // SpecsynBlackbody
 // -------------------------------------------------------------------------
 
+static constexpr std::string_view refineWlGridDocstring = R"doc(Refine a wavelength grid so every given range holds a minimum number of points.
+
+Each range is first clipped to the grid's own extent ``[wl[0], wl[-1]]``
+(a range with no width left after clipping is dropped). The ranges are
+then processed from widest to narrowest in log wavelength: any whose
+closed interval ``[lo, hi]`` holds fewer than ``min_points`` grid points
+has every point inside it replaced by ``min_points`` points
+logarithmically spaced from ``lo`` to ``hi`` inclusive. Processing the
+widest range first guarantees a later, narrower range can only ever
+replace grid points with more finely spaced ones, never coarser.
+
+This is the same refinement ``SimControls`` applies across every filter
+in ``phot.filters`` when ``spectra.min_filter_points`` is set.
+
+Parameters
+----------
+wl : array_like of float
+    The grid to refine, in Angstrom; strictly positive and strictly
+    increasing, with at least 2 points.
+ranges : list of tuple of (float, float)
+    Wavelength ranges ``(min, max)``, in Angstrom, each of which should
+    end up holding at least ``min_points`` grid points -- e.g. the
+    rest-frame passbands of a set of filters.
+min_points : int
+    Minimum number of grid points per range; 0 returns ``wl`` unchanged.
+
+Returns
+-------
+list of float
+    The refined grid, still strictly increasing and spanning exactly
+    ``[wl[0], wl[-1]]``.
+
+Raises
+------
+ValueError
+    If ``min_points`` is 1 (at least two points are needed to span a
+    range).)doc";
+
 static constexpr std::string_view bbClassDocstring = R"doc(An example Specsyn specialization, for testing and validation only.
 
 Treats every star as a perfect blackbody radiating at its effective
@@ -153,22 +193,17 @@ the Stefan-Boltzmann law. Not intended for production simulations.)doc";
 
 static constexpr std::string_view bbConstructorDocstring = R"doc(Construct a blackbody spectral synthesizer.
 
-All arguments are optional; the wavelength range defaults to a
+All arguments are optional; the wavelength grid defaults to a
 logarithmically spaced grid from roughly 10 to 10,000 Angstrom (the
 range 10*Ry/hc to 0.01*Ry/hc), with 1000 points.
 
 Parameters
 ----------
-wl_min : float, optional
-    Minimum wavelength of the output grid, in Angstrom. Ignored when
-    nwl is 0 (falls back to the default range). Default is 0.
-wl_max : float, optional
-    Maximum wavelength of the output grid, in Angstrom. See wl_min.
-    Default is 0.
-nwl : int, optional
-    Number of points in the output grid. 0 (the default) selects the
-    built-in 1000-point default grid. If nonzero but wl_min is 0, uses
-    nwl points spanning the default wavelength range.
+wl : array_like of float, optional
+    Output wavelength grid, in Angstrom: at least 2 points, all
+    strictly positive and strictly increasing, not necessarily
+    uniformly spaced (see ``refineWlGrid``). None (the default)
+    keeps that built-in 1000-point default grid.
 controls : SimControls, optional
     Simulation controls; only the integrator tolerance settings
     (``intRelTol``, ``intAbsTol``, ``intMaxIter``) and ``z``
@@ -216,14 +251,11 @@ r : float, optional
 registry_name : str, optional
     Path to the spectral library registry file. Default is the
     package's default registry (``data/spectra/spectra.toml``).
-wl_min : float, optional
-    Minimum output wavelength, in Angstrom. 0 (the default) falls
-    back to the library's own native grid.
-wl_max : float, optional
-    Maximum output wavelength, in Angstrom. See wl_min.
-nwl : int, optional
-    Number of output wavelength points. 0 (the default) uses the
-    library's own native wavelength grid.
+wl : array_like of float, optional
+    Output wavelength grid, in Angstrom: at least 2 points, all
+    strictly positive and strictly increasing, not necessarily
+    uniformly spaced (see ``refineWlGrid``). None (the default)
+    keeps the library's own native wavelength grid.
 controls : SimControls, optional
     Simulation controls; only integrator tolerance settings and z
     (redshift) are used. None (the default) uses a minimal,
@@ -267,14 +299,12 @@ feh_max : float
 registry_name : str, optional
     Path to the spectral library registry file. Default is the
     package's default registry (``data/spectra/spectra.toml``).
-wl_min : float, optional
-    Minimum output wavelength, in Angstrom. 0 (the default) falls
-    back to the library's own native wavelength coverage.
-wl_max : float, optional
-    Maximum output wavelength, in Angstrom. See wl_min.
-nwl : int, optional
-    Number of output wavelength points. 0 (the default) uses the
-    library's own common wavelength grid.
+wl : array_like of float, optional
+    Output wavelength grid, in Angstrom: at least 2 points, all
+    strictly positive and strictly increasing, not necessarily
+    uniformly spaced (see ``refineWlGrid``). None (the default)
+    keeps a common grid spanning every model's own native
+    wavelength grid.
 controls : SimControls, optional
     Simulation controls; only integrator tolerance settings and z
     (redshift) are used. None (the default) uses a minimal,
@@ -328,14 +358,12 @@ r : float, optional
 registry_name : str, optional
     Path to the spectral library registry file. Default is the
     package's default registry.
-wl_min : float, optional
-    Minimum output wavelength, in Angstrom. 0 (the default) falls
-    back to each library's own native wavelength coverage.
-wl_max : float, optional
-    Maximum output wavelength, in Angstrom. See wl_min.
-nwl : int, optional
-    Number of output wavelength points. 0 (the default) uses a common
-    wavelength grid derived from all chained libraries.
+wl : array_like of float, optional
+    Output wavelength grid, in Angstrom: at least 2 points, all
+    strictly positive and strictly increasing, not necessarily
+    uniformly spaced (see ``refineWlGrid``). None (the default)
+    keeps a common grid derived from every chained library's
+    own native wavelength grid.
 t_clamp : bool, optional
     If True (the default), clamp each star's log(Teff) to the range
     spanned by the chained libraries before calling spec(), so a star
@@ -388,6 +416,10 @@ auto resolveControls(const py::object& controls,
 
 void bindSpecsyn(py::module_& m)
 {
+    m.def("refineWlGrid", &specsyn::refineWlGrid,
+            refineWlGridDocstring.data(),
+            py::arg("wl"), py::arg("ranges"), py::arg("min_points"));
+
     // Abstract base class: no constructor, just wl/wlObs/spec
     py::class_<specsyn::Specsyn, py::smart_holder>(m, "Specsyn", specsynClassDocstring.data())
         .def("wl",
@@ -420,27 +452,25 @@ void bindSpecsyn(py::module_& m)
     py::class_<specsyn::SpecsynBlackbody, specsyn::Specsyn, py::smart_holder>(
             m, "SpecsynBlackbody", bbClassDocstring.data())
         .def(py::init(
-                [](double wlMin, double wlMax, std::size_t nWl,
+                [](const std::optional<std::vector<double>>& wl,
                    const py::object& controls)
                     -> std::unique_ptr<specsyn::SpecsynBlackbody>
                 {
                     return std::make_unique<specsyn::SpecsynBlackbody>(
-                        wlMin, wlMax, nWl, resolveControls(controls, sharedMinimalControls()));
+                        wl.value_or(std::vector<double>{}),
+                        resolveControls(controls, sharedMinimalControls()));
                 }),
                 bbConstructorDocstring.data(),
-                py::arg("wl_min") = 0.0,
-                py::arg("wl_max") = 0.0,
-                py::arg("nwl") = static_cast<std::size_t>(0),
+                py::arg("wl") = py::none(),
                 py::arg("controls") = py::none(),
-                // Keep controls (index 5: 1 = self, 2-4 = wl_min/
-                // wl_max/nwl) alive at least as long as this
+                // Keep controls (index 3: 1 = self, 2 = wl) alive at least as long as this
                 // Specsyn, which stores a live reference to it rather
                 // than copying its tolerances/redshift out -- see
                 // Specsyn's own controls_ member. A harmless no-op
                 // when controls is omitted: sharedMinimalControls()'s
                 // own instance is a function-local static (see its
                 // own comment in Bindings.hpp).
-                py::keep_alive<1, 5>());
+                py::keep_alive<1, 3>());
 
     // SpecsynLibNoWind<OOBPolicy::raise>
     py::class_<specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise>,
@@ -450,7 +480,7 @@ void bindSpecsyn(py::module_& m)
                    double fehMin, double fehMax,
                    double afe, double cfe, double microTurb, double r,
                    const std::string& registryName,
-                   double wlMin, double wlMax, std::size_t nWl,
+                   const std::optional<std::vector<double>>& wl,
                    const py::object& controls)
                     -> std::unique_ptr<specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise>>
                 {
@@ -458,7 +488,7 @@ void bindSpecsyn(py::module_& m)
                         specsyn::SpecsynLibNoWind<specsyn::OOBPolicy::raise>>(
                             spectraName, fehMin, fehMax,
                             afe, cfe, microTurb, r,
-                            registryName, wlMin, wlMax, nWl,
+                            registryName, wl.value_or(std::vector<double>{}),
                             resolveControls(controls, sharedMinimalControls()));
                 }),
                 nwConstructorDocstring.data(),
@@ -470,14 +500,12 @@ void bindSpecsyn(py::module_& m)
                 py::arg("micro_turb") = std::numeric_limits<double>::quiet_NaN(),
                 py::arg("r") = specsyn::defaultR,
                 py::arg("registry_name") = specsyn::defaultRegistry,
-                py::arg("wl_min") = 0.0,
-                py::arg("wl_max") = 0.0,
-                py::arg("nwl") = static_cast<std::size_t>(0),
+                py::arg("wl") = py::none(),
                 py::arg("controls") = py::none(),
                 // See SpecsynBlackbody's identical keep_alive comment
-                // above; index 13 here (1 = self, 2-12 = spectra_name
-                // through nwl).
-                py::keep_alive<1, 13>());
+                // above; index 11 here (1 = self, 2-10 = spectra_name
+                // through wl).
+                py::keep_alive<1, 11>());
 
     // SpecsynLibWR<OOBPolicy::raise>
     py::class_<specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise>,
@@ -486,14 +514,14 @@ void bindSpecsyn(py::module_& m)
                 [](const std::string& spectraName,
                    double fehMin, double fehMax,
                    const std::string& registryName,
-                   double wlMin, double wlMax, std::size_t nWl,
+                   const std::optional<std::vector<double>>& wl,
                    const py::object& controls)
                     -> std::unique_ptr<specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise>>
                 {
                     return std::make_unique<
                         specsyn::SpecsynLibWR<specsyn::OOBPolicy::raise>>(
                             spectraName, fehMin, fehMax,
-                            registryName, wlMin, wlMax, nWl,
+                            registryName, wl.value_or(std::vector<double>{}),
                             resolveControls(controls, sharedMinimalControls()));
                 }),
                 wrConstructorDocstring.data(),
@@ -501,14 +529,12 @@ void bindSpecsyn(py::module_& m)
                 py::arg("feh_min"),
                 py::arg("feh_max"),
                 py::arg("registry_name") = specsyn::defaultRegistry,
-                py::arg("wl_min") = 0.0,
-                py::arg("wl_max") = 0.0,
-                py::arg("nwl") = static_cast<std::size_t>(0),
+                py::arg("wl") = py::none(),
                 py::arg("controls") = py::none(),
                 // See SpecsynBlackbody's identical keep_alive comment
-                // above; index 9 here (1 = self, 2-8 = spectra_name
-                // through nwl).
-                py::keep_alive<1, 9>());
+                // above; index 7 here (1 = self, 2-6 = spectra_name
+                // through wl).
+                py::keep_alive<1, 7>());
 
     // SpecsynLibChained
     py::class_<specsyn::SpecsynLibChained, specsyn::Specsyn, py::smart_holder>(
@@ -519,14 +545,14 @@ void bindSpecsyn(py::module_& m)
                    double afe, double cfe,
                    const std::vector<double>& microTurb,
                    double r, const std::string& registryName,
-                   double wlMin, double wlMax, std::size_t nWl,
+                   const std::optional<std::vector<double>>& wl,
                    bool tClamp, const py::object& controls)
                     -> std::unique_ptr<specsyn::SpecsynLibChained>
                 {
                     return std::make_unique<specsyn::SpecsynLibChained>(
                         spectraNames, fehMin, fehMax,
                         afe, cfe, microTurb, r,
-                        registryName, wlMin, wlMax, nWl, tClamp,
+                        registryName, wl.value_or(std::vector<double>{}), tClamp,
                         resolveControls(controls, sharedMinimalControls()));
                 }),
                 chainedConstructorDocstring.data(),
@@ -538,14 +564,12 @@ void bindSpecsyn(py::module_& m)
                 py::arg("micro_turb") = std::vector<double>{},
                 py::arg("r") = specsyn::defaultR,
                 py::arg("registry_name") = specsyn::defaultRegistry,
-                py::arg("wl_min") = 0.0,
-                py::arg("wl_max") = 0.0,
-                py::arg("nwl") = static_cast<std::size_t>(0),
+                py::arg("wl") = py::none(),
                 py::arg("t_clamp") = true,
                 py::arg("controls") = py::none(),
                 // See SpecsynBlackbody's identical keep_alive comment
-                // above; index 14 here (1 = self, 2-13 =
+                // above; index 12 here (1 = self, 2-11 =
                 // spectra_names through t_clamp).
-                py::keep_alive<1, 14>());
+                py::keep_alive<1, 12>());
 }
 // NOLINTEND(misc-include-cleaner)
