@@ -585,6 +585,100 @@ inline auto testFilterCollectionTruncation() -> int
  * @brief Run all FilterCollection unit tests
  * @return 0 if all tests pass, positive count of failures otherwise
  */
+/**
+ * @brief Unit test: photNebular() reports zero flux for filters entirely blueward of the H-ionization edge
+ * @returns 0 if the test passes, nonzero if it fails
+ * @details
+ * Checks FilterCollection::ionizingOnly()'s classification -- Q(HI),
+ * Q(HeI), Q(HeII), and an idealized filter wholly below 912 Angstrom
+ * are ionizing-only; Q(CI) (threshold ~1101 Angstrom), an idealized
+ * filter straddling the edge, one with no upper limit, and a
+ * tabulated filter are not -- and that photNebular() reports exactly
+ * zero for the ionizing-only ones (+inf, zero flux's AB magnitude, for
+ * an energy filter in the AB system) while matching phot() for every
+ * other filter, including on a truncated grid where phot() itself
+ * reports NaN for Q(HI).
+ */
+inline auto testFilterCollectionNebularZeroing() -> int
+{
+    constexpr double wlLo = 50.0, wlHi = 9000.0;
+    constexpr std::size_t n = 20000;
+    constexpr double f0 = 3.5;
+    const auto [wl, spec] = makeConstSpec(wlLo, wlHi, n, f0);
+
+    const std::vector<std::string> names = {
+        "SLUGTEST.CAM1.G500", "ideal_energy_100_900", "Q(HI)", "Q(HeI)", "Q(HeII)",
+        "ideal_phot_800_1000", "Q(CI)", "ideal_phot_2000_inf"};
+    const std::vector<bool> expectZero = {
+        false, true, true, true, true, false, false, false};
+
+    int result = 0;
+    try
+    {
+        const phot::FilterCollection fc(names, phot::PhotSystem::Flambda, registryName);
+        for (std::size_t i = 0; i < names.size(); ++i)
+        {
+            if (phot::FilterCollection::ionizingOnly(fc.getFilter(i)) != expectZero.at(i))
+            {
+                std::cerr << "testFilterCollectionNebularZeroing: ionizingOnly(" << names.at(i)
+                    << ") should be " << expectZero.at(i) << "\n";
+                ++result;
+            }
+        }
+
+        const auto got = fc.photNebular(wl, spec);
+        const auto ref = fc.phot(wl, spec);
+        for (std::size_t i = 0; i < names.size(); ++i)
+        {
+            const double expected = expectZero.at(i) ? 0.0 : ref.at(i);
+            if (got.at(i) != expected || (!expectZero.at(i) && !(ref.at(i) > 0.0)))
+            {
+                std::cerr << "testFilterCollectionNebularZeroing: photNebular() for "
+                    << names.at(i) << " = " << got.at(i) << ", expected " << expected
+                    << " (phot() = " << ref.at(i) << ")\n";
+                ++result;
+            }
+        }
+
+        // Zero flux, converted: +inf AB magnitude for an energy filter,
+        // and still exactly 0 for a photon-count filter
+        const phot::FilterCollection fcAB(names, phot::PhotSystem::AB, registryName);
+        const auto gotAB = fcAB.photNebular(wl, spec);
+        if (!(std::isinf(gotAB.at(1)) && gotAB.at(1) > 0.0) || gotAB.at(2) != 0.0)
+        {
+            std::cerr << "testFilterCollectionNebularZeroing: in the AB system, expected "
+                "+inf for ideal_energy_100_900 and 0 for Q(HI), got " << gotAB.at(1)
+                << " and " << gotAB.at(2) << "\n";
+            ++result;
+        }
+
+        // On a grid truncated above the edge (as for an extinction curve
+        // not reaching 912 Angstrom), phot() reports Q(HI) as NaN --
+        // unknown -- but photNebular() still reports zero
+        std::vector<double> wlTrunc;
+        std::vector<double> specTrunc;
+        for (std::size_t k = 0; k < wl.size(); ++k)
+        {
+            if (wl.at(k) >= 1000.0) { wlTrunc.push_back(wl.at(k)); specTrunc.push_back(spec.at(k)); }
+        }
+        const auto refTrunc = fc.phot(wlTrunc, specTrunc, wl);
+        const auto gotTrunc = fc.photNebular(wlTrunc, specTrunc, wl);
+        if (!std::isnan(refTrunc.at(2)) || gotTrunc.at(2) != 0.0)
+        {
+            std::cerr << "testFilterCollectionNebularZeroing: on a truncated grid, expected "
+                "phot() to give NaN and photNebular() 0 for Q(HI), got " << refTrunc.at(2)
+                << " and " << gotTrunc.at(2) << "\n";
+            ++result;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "testFilterCollectionNebularZeroing: unexpected exception: " << e.what() << "\n";
+        return result + 1;
+    }
+    return result;
+}
+
 inline auto testFilterCollection() -> int
 {
     int result = 0;
@@ -594,6 +688,7 @@ inline auto testFilterCollection() -> int
     result += testFilterCollectionErrors();
     result += testFilterCollectionVega();
     result += testFilterCollectionTruncation();
+    result += testFilterCollectionNebularZeroing();
     return result;
 }
 

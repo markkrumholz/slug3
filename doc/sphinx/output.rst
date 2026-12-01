@@ -245,10 +245,18 @@ actually written; call this row count ``n_rows``.
   includes it.
 * ``phot_neb`` (shape ``(n_rows, n_real_filters)``; only if a nebular emission
   grid was requested and at least one real filter was requested): The
-  un-extincted photometry including the nebular continuum's contribution.
+  un-extincted photometry including the nebular continuum's contribution. The
+  photometry is exactly zero (or magnitude infinity) in any ideal filter whose
+  passband lies entirely below the Lyman limit (912 Angstrom), since the nebular
+  calculation assumes that all photons at shorter wavelengths are fully absorbed
+  by nebular gas or dust. Never includes an ``"Lbol"`` column, for the same reason
+  as ``phot_extinct`` above.
 * ``phot_neb_extinct`` (shape ``(n_rows, n_real_filters)``; only if a nebular
   emission grid, ``extinct.model``, and at least one real filter were all
   requested): The nebular-inclusive photometry after applying dust extinction.
+  As with ``phot_neb``, the photometry is exactly zero (or magnitude infinity)
+  for filters that lie entirely below the Lyman limit, and never includes
+  an ``"Lbol"`` column.
 
 Extinction curves cover only a limited range of wavelengths (for example, the
 Calzetti curves do not extend below 912 Angstrom), and the extincted spectrum is
@@ -258,7 +266,10 @@ even partly, past the edge of the extinction curve's wavelength coverage, since
 the extincted photometry cannot be computed for that filter. For example, the
 ionizing-photon filter ``Q(HI)`` is NaN in ``phot_extinct`` when using a
 Calzetti curve, provided the stellar spectral library extends below 912
-Angstrom, as libraries that include ionizing radiation do. If the passband also
+Angstrom, as libraries that include ionizing radiation do. (This rule is overridden
+by the rule above that nebular photometry is always zero or magnitude infinity
+for ideal filters below the Lyman limit; thus in this example ``Q(HI)`` would
+be NaN for ``phot_extinct``, but 0 for ``phot_neb_extinct``.) If the passband also
 extends beyond the stellar spectral library's wavelength range, only the part
 within the library's range counts. A filter lying entirely outside the
 library's range is never NaN, whether or not extinction is enabled: instead, a

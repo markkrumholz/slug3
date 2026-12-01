@@ -552,10 +552,10 @@ void core::Cluster::computePhot()
     photNebExtinct_.clear();
     if (hasNebularEmission())
     {
-        photNeb_ = filters->phot(wlFull, specNeb());
+        photNeb_ = filters->photNebular(wlFull, specNeb());
         if (ext != nullptr)
         {
-            photNebExtinct_ = filters->phot(ext->wlObs(), specNebExtinct(), wlFull);
+            photNebExtinct_ = filters->photNebular(ext->wlObs(), specNebExtinct(), wlFull);
         }
     }
 }
