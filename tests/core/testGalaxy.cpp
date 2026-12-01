@@ -2046,7 +2046,7 @@ static auto testGalaxyNebularMultiFeh() -> int
 // specNeb()/specNebExtinct()/lineLum()/lineLumExtinct() -- mirrors
 // checkSpecSum()'s own exact style, but for
 // nebular emission rather than plain spec()/specExtinct() -- and that
-// photNeb()/photNebExtinct() equal filters->phot() applied directly
+// photNeb()/photNebExtinct() equal filters->photNebular() applied directly
 // to specNeb()/specNebExtinct(), exactly as Galaxy::computePhot()
 // itself computes them (unlike checkPhotSum()'s own phot()/
 // photExtinct() check, which cross-checks two genuinely different
@@ -2158,14 +2158,14 @@ static auto testGalaxyNebular() -> int
 
         if (checkGalaxyNebularSums(controls, galaxy) != 0) { return 1; }
 
-        const auto expectedPhotNeb = controls.filters()->phot(controls.specsyn()->wlObs(), galaxy.specNeb());
+        const auto expectedPhotNeb = controls.filters()->photNebular(controls.specsyn()->wlObs(), galaxy.specNeb());
         if (galaxy.photNeb() != expectedPhotNeb)
         {
             std::cerr << "testGalaxy: nebular: photNeb() does not match "
                 "filters->phot(wlObs(), specNeb())\n";
             return 1;
         }
-        const auto expectedPhotNebExtinct = controls.filters()->phot(
+        const auto expectedPhotNebExtinct = controls.filters()->photNebular(
             controls.extinct()->wlObs(), galaxy.specNebExtinct(), controls.specsyn()->wlObs());
         if (!samePhot(galaxy.photNebExtinct(), expectedPhotNebExtinct))
         {

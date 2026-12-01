@@ -163,7 +163,72 @@ namespace phot
          */
         [[nodiscard]] auto phot(const std::vector<double>& wl,
             const std::vector<double>& spec,
-            const std::vector<double>& wlFull) const -> std::vector<double>;
+            const std::vector<double>& wlFull) const -> std::vector<double>
+        { return photImpl(wl, spec, wlFull, false); }
+
+        /**
+         * @brief Compute the photometric response of every filter in this collection to a nebular spectrum
+         * @param wl The wavelength grid, in Angstrom, on which spec is computed
+         * @param spec The nebular spectrum (see nebular::Nebular) to
+         *   which to compute the photometric response
+         * @return As for the two-argument phot(), except that every
+         *   filter for which ionizingOnly() is true reports zero flux:
+         *   0 for a photCount() filter, or zero F_lambda converted to
+         *   this collection's photSystem (0 for Flambda/Fnu, +inf for
+         *   the magnitude systems)
+         * @details
+         * Equivalent to photNebular(wl, spec, wl).
+         */
+        [[nodiscard]] auto photNebular(const std::vector<double>& wl,
+            const std::vector<double>& spec) const -> std::vector<double>
+        { return photNebular(wl, spec, wl); }
+
+        /**
+         * @brief Compute the photometric response of every filter in this collection to a nebular spectrum on a truncated wavelength grid
+         * @param wl See the three-argument phot()
+         * @param spec The nebular spectrum to which to compute the
+         *   photometric response
+         * @param wlFull See the three-argument phot()
+         * @return As for the three-argument phot(), except that every
+         *   filter for which ionizingOnly() is true reports zero flux
+         *   (see the two-argument photNebular()) -- even where
+         *   phot() would report NaN for a truncated grid, since a
+         *   nebular spectrum's ionizing flux is zero by construction
+         *   rather than unknown
+         * @details
+         * A nebular spectrum (see nebular::Nebular::getCluster()/
+         * getGalaxy()) zeroes the stellar spectrum blueward of the
+         * H-ionization edge: ionizing photons within the covering
+         * factor are reprocessed into nebular emission, and the
+         * remaining fraction is treated as lost (to dust or escape),
+         * not transmitted. Photometry of it in a filter lying entirely
+         * blueward of the edge therefore measures only the nebular
+         * continuum's leakage into the grid bin spanning the edge, a
+         * resolution-dependent number with no physical meaning, so
+         * such filters report zero instead.
+         */
+        [[nodiscard]] auto photNebular(const std::vector<double>& wl,
+            const std::vector<double>& spec,
+            const std::vector<double>& wlFull) const -> std::vector<double>
+        { return photImpl(wl, spec, wlFull, true); }
+
+        /**
+         * @brief Whether a filter responds only to hydrogen-ionizing photons
+         * @param filt The filter to classify
+         * @return True if filt is an idealized filter (FilterIdeal) --
+         *   including a Q(*) ionizing-photon filter -- whose whole
+         *   passband lies at or blueward of the H-ionization edge,
+         *   i.e. whose upper wavelength (wlMax()) is at most Q(HI)'s
+         *   own threshold, h c / (13.6 eV); false otherwise, and always
+         *   for a tabulated filter
+         * @details
+         * Used by photNebular() to decide which filters report zero
+         * for a nebular spectrum. So Q(HI), Q(HeI), and Q(HeII) are
+         * all ionizing-only, as is e.g. ideal_phot_100_900, while
+         * Q(CI) (threshold ~1101 Angstrom) and ideal_phot_800_1000 are
+         * not.
+         */
+        [[nodiscard]] static auto ionizingOnly(const Filter& filt) -> bool;
 
         /**
          * @brief Get the names of every filter in this collection
@@ -207,6 +272,21 @@ namespace phot
         [[nodiscard]] auto getFilter(const std::string& name) const -> const Filter&;
 
     private:
+        /**
+         * @brief Shared implementation of phot() and photNebular()
+         * @param wl See the three-argument phot()
+         * @param spec See the three-argument phot()
+         * @param wlFull See the three-argument phot()
+         * @param zeroIonizing If true, report zero flux for every
+         *   filter for which ionizingOnly() is true (photNebular());
+         *   if false, compute every filter normally (phot())
+         * @return See phot()/photNebular()
+         */
+        [[nodiscard]] auto photImpl(const std::vector<double>& wl,
+            const std::vector<double>& spec,
+            const std::vector<double>& wlFull,
+            bool zeroIonizing) const -> std::vector<double>;
+
         std::vector<std::unique_ptr<Filter>> filters_; /**< The filters in this collection */
         PhotSystem photSystem_; /**< The photometric system phot() converts energy-flux filters' results into */
     };

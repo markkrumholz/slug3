@@ -149,14 +149,44 @@ void phot::FilterCollection::addFilter(const std::string& name, const std::strin
     filters_.push_back(std::make_unique<FilterTabulated>(facility, instrument, filter, registryName));
 }
 
-auto phot::FilterCollection::phot(const std::vector<double>& wl,
+// Whether a filter responds only to H-ionizing photons -- see
+// ionizingOnly()'s own header comment
+auto phot::FilterCollection::ionizingOnly(const Filter& filt) -> bool
+{
+    // The edge is taken from a Q(HI) filter itself, built once, so that
+    // Q(HI) compares exactly equal to it rather than depending on two
+    // separate computations of h c / IP rounding the same way
+    static const double qhiEdgeWl = FilterIdeal("Q(HI)").wlMax();
+    const auto* ideal = dynamic_cast<const FilterIdeal*>(&filt);
+    return ideal != nullptr && ideal->wlMax() <= qhiEdgeWl;
+}
+
+// Shared implementation of phot()/photNebular() -- see photImpl()'s own
+// header comment
+auto phot::FilterCollection::photImpl(const std::vector<double>& wl,
     const std::vector<double>& spec,
-    const std::vector<double>& wlFull) const -> std::vector<double>
+    const std::vector<double>& wlFull,
+    const bool zeroIonizing) const -> std::vector<double>
 {
     std::vector<double> result(filters_.size());
     for (std::size_t i = 0; i < filters_.size(); ++i)
     {
         const auto& filt = filters_.at(i);
+
+        // A nebular spectrum's flux blueward of the H-ionization edge
+        // is zero by construction (see photNebular()'s own comment),
+        // so an ionizing-only filter reports zero flux -- converted
+        // like any other value, so it is the right zero for this
+        // collection's photSystem -- ahead of the truncation check
+        // below, since the value is known, not unknown
+        if (zeroIonizing && ionizingOnly(*filt))
+        {
+            const double fluxVega = (photSystem_ == PhotSystem::Vega) ? filt->fluxVega() : 0.0;
+            result.at(i) = filt->photCount()
+                ? 0.0
+                : convertFlambda(0.0, filt->wlPivot(), fluxVega, photSystem_);
+            continue;
+        }
 
         // A filter is truncated if the part of its passband that the
         // full grid covers extends past either end of wl: there the
