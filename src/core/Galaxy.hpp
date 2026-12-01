@@ -359,11 +359,13 @@ namespace core
          * Computed lazily -- see phot()'s own comment; shares the same
          * photCurrent_ flag, since a single computePhot() call computes
          * phot_/photExtinct_/photNeb_/photNebExtinct_ together.
-         * Computed via FilterCollection::photNebular(), so a filter
-         * lying entirely blueward of the H-ionization edge (e.g.
-         * Q(HI); see FilterCollection::ionizingOnly()) reports zero
+         * Computed via FilterCollection::photNebular(), so an
+         * idealized filter lying entirely blueward of the
+         * H-ionization edge (e.g. Q(HI); one for which
+         * FilterCollection::ionizingOnly() is true) reports zero
          * flux: the nebular spectrum's flux there is zero by
-         * construction.
+         * construction. A tabulated filter is never treated this way,
+         * wherever its passband lies -- it is computed as for phot().
          */
         [[nodiscard]] auto photNeb() -> const auto&
         {
@@ -386,9 +388,12 @@ namespace core
          * A filter whose passband extends past the edge of the
          * extinction curve's wavelength coverage is NaN -- see
          * FilterCollection::phot()'s three-argument overload --
-         * except that, as for photNeb(), a filter lying entirely
-         * blueward of the H-ionization edge reports zero flux instead
-         * (see FilterCollection::photNebular()).
+         * except that, as for photNeb(), an idealized filter lying
+         * entirely blueward of the H-ionization edge (one for which
+         * FilterCollection::ionizingOnly() is true) reports zero flux
+         * instead (see FilterCollection::photNebular()). A tabulated
+         * filter there is not excepted, and is still NaN if the
+         * extinction curve does not cover its passband.
          */
         [[nodiscard]] auto photNebExtinct() -> const auto&
         {

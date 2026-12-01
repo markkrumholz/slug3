@@ -266,7 +266,10 @@ even partly, past the edge of the extinction curve's wavelength coverage, since
 the extincted photometry cannot be computed for that filter. For example, the
 ionizing-photon filter ``Q(HI)`` is NaN in ``phot_extinct`` when using a
 Calzetti curve, provided the stellar spectral library extends below 912
-Angstrom, as libraries that include ionizing radiation do. If the passband also
+Angstrom, as libraries that include ionizing radiation do. (This rule is overridden
+by the rule above that nebular photometry is always zero or magnitude infinity
+for ideal filters below the Lyman limit; thus in this example ``Q(HI)`` would
+be NaN for ``phot_extinct``, but 0 for ``phot_neb_extinct``.) If the passband also
 extends beyond the stellar spectral library's wavelength range, only the part
 within the library's range counts. A filter lying entirely outside the
 library's range is never NaN, whether or not extinction is enabled: instead, a
