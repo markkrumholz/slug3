@@ -121,7 +121,9 @@ def _(mo):
     on 0 with a dispersion of 0.2 (and, since it does not depend on $A_V$, a
     flat distribution of $A_V$). We give the prior as a function, which
     `cluster_slug` calls with the mass, age, and $A_V$ (as astropy Quantities)
-    and [Fe/H] (as a numpy array) of every cluster in the library. It must
+    and [Fe/H] and nebular covering factor (as numpy arrays; the covering
+    factor is `None` here, since the default library does not record it) of
+    every cluster in the library. It must
     return the prior probability density in linear, not logarithmic, mass and
     age; `cluster_slug` divides it by the density from which the library was
     sampled to weight each library cluster.
@@ -131,7 +133,7 @@ def _(mo):
 
 @app.cell
 def _(np, u):
-    def prior(mass, age, av, feh):
+    def prior(mass, age, av, feh, cov_fac):
         """Prior density: dN/dM ~ M^-1.5, dN/dT ~ T^-0.5, Gaussian in [Fe/H]."""
         return (mass.to_value(u.Msun)**-1.5 * age.to_value(u.yr)**-0.5
                 * np.exp(-feh**2 / (2 * 0.2**2)))
