@@ -29,11 +29,12 @@ DEFAULT_LIBRARY: str = "data/cluster_slug/default.h5"
 """The library cluster_slug reads if given no filename, searched for as slug searches for its data files (see getFilePath)."""
 
 # Physical quantities that can be inferred, besides photometry
-PHYSICAL_QUANTITIES = ("mass", "age", "A_V", "metallicity")
+PHYSICAL_QUANTITIES = ("mass", "age", "A_V", "metallicity", "cov_fac")
 
 # The PDF (a key of slug_reader.pdfs) from which a library draws each
 # physical quantity
-QUANTITY_PDFS = {"mass": "cmf", "age": "outTimeDist", "A_V": "avDist", "metallicity": "fehDist"}
+QUANTITY_PDFS = {"mass": "cmf", "age": "outTimeDist", "A_V": "avDist", "metallicity": "fehDist",
+                 "cov_fac": "covFac"}
 
 # Photometric variant suffixes (see slug_phot_reader) to try in turn, by
 # (use_nebular, use_extinct): the requested variant first, then those
@@ -134,7 +135,7 @@ def _check_bandwidth(value: Any, name: str) -> float:
     value : Any
         The value to check.
     name : str
-        Its name ("bw_phot" or "bw_phys"), for error messages.
+        Its name ("bw_phot", "bw_phys", or "bw_cov"), for error messages.
 
     Returns
     -------
@@ -356,12 +357,15 @@ class cluster_slug(slug_reader):
         or a list of such lists (default: none).
     inference_quantities : list of str, optional
         Initial value of the inference_quantities property. If None (the
-        default), those of "mass", "age", "A_V", and "metallicity" that
-        are not singular in the library (see inference_quantities).
+        default), those of "mass", "age", "A_V", "metallicity", and
+        "cov_fac" that are not singular in the library (see
+        inference_quantities).
     bw_phot : float, optional
         Initial value of the bw_phot property (default 0.1).
     bw_phys : float, optional
         Initial value of the bw_phys property (default 0.1).
+    bw_cov : float, optional
+        Initial value of the bw_cov property (default 0.05).
     abstol : float, optional
         Initial value of the abstol property (default 1e-8).
     reltol : float, optional
@@ -413,21 +417,28 @@ class cluster_slug(slug_reader):
         The filter sets with kernel density estimates: kdes.keys()
         (read-only).
     inference_quantities : list of str
-        Quantities to infer: any of "mass", "age", "A_V", and
-        "metallicity" that are not singular in the library (drawn from a
-        PDF that is absent or a delta distribution, so constant), and
-        the names of any of the library's filters (e.g. to infer Q(HI)
-        from photometry in other filters). No filter named here may also
-        be in any filter set.
+        Quantities to infer: any of "mass", "age", "A_V", "metallicity",
+        and "cov_fac" (the nebular covering factor) that are not
+        singular in the library (drawn from a PDF that is absent or a
+        delta distribution, so constant, or, for cov_fac, not recorded
+        because the library has no nebular emission), and the names of
+        any of the library's filters (e.g. to infer Q(HI) from
+        photometry in other filters). No filter named here may also be
+        in any filter set.
     bw_phot : float
         Photometric bandwidth of the default kernel, in mag (positive);
         see add_filterset(). Setting it updates every kernel density
         estimate built with the default bandwidth.
     bw_phys : float
-        Bandwidth of the default kernel in the physical quantities, in
-        dex for mass and age, mag for A_V, and dex for [Fe/H]
-        (positive); see add_filterset(). Setting it updates every kernel
-        density estimate built with the default bandwidth.
+        Bandwidth of the default kernel in the physical quantities other
+        than cov_fac, in dex for mass and age, mag for A_V, and dex for
+        [Fe/H] (positive); see add_filterset(). Setting it updates every
+        kernel density estimate built with the default bandwidth.
+    bw_cov : float
+        Bandwidth of the default kernel in the covering factor cov_fac,
+        which is dimensionless (positive); see add_filterset(). Setting
+        it updates every kernel density estimate built with the default
+        bandwidth.
     abstol : float
         Absolute tolerance for evaluating PDFs (non-negative).
     reltol : float
@@ -446,8 +457,8 @@ class cluster_slug(slug_reader):
     Notes
     -----
     Changing pobs or priors reweights every kernel density estimate in
-    place (see the pobs property), and changing bw_phot or bw_phys
-    updates the bandwidth of every estimate built with the default
+    place (see the pobs property), and changing bw_phot, bw_phys, or
+    bw_cov updates the bandwidth of every estimate built with the default
     bandwidth. The other settings are read when a filter set is added:
     changing inference_quantities, use_nebular, or use_extinct
     afterwards does not change estimates already built; remove and
@@ -457,8 +468,8 @@ class cluster_slug(slug_reader):
     def __init__(self, filename: str | None = None, pobs: ProbSpec = None, priors: ProbSpec = None,
                  filtersets: list[str] | list[list[str]] | None = None,
                  inference_quantities: list[str] | None = None, bw_phot: float = 0.1,
-                 bw_phys: float = 0.1, abstol: float = 1e-8, reltol: float = 1e-2,
-                 use_nebular: bool | None = None, use_extinct: bool | None = None) -> None:
+                 bw_phys: float = 0.1, bw_cov: float = 0.05, abstol: float = 1e-8,
+                 reltol: float = 1e-2, use_nebular: bool | None = None, use_extinct: bool | None = None) -> None:
         if filename is None:
             path = getFilePath(DEFAULT_LIBRARY)
             if path is None:
@@ -492,29 +503,36 @@ class cluster_slug(slug_reader):
         self._has_nebular: bool = "phot_neb" in phot_datasets
         self._has_extinct: bool = "phot_extinct" in phot_datasets
 
-        # Physical quantities drawn from an absent or delta PDF are
-        # constant across the library, so cannot be inferred: their
-        # dimension of a kernel density estimate would have zero spread
-        self._singular: frozenset[str] = frozenset(
-            q for q, name in QUANTITY_PDFS.items()
-            if name not in self.pdfs or self.pdfs[name].getMin() == self.pdfs[name].getMax())
-
         # Cached library quantities, which never change: every cluster's
-        # physical properties, and the density the library drew them from
-        mass, age, av, feh = self._read_physical()
+        # physical properties, and (below) the density the library drew
+        # them from
+        mass, age, av, feh, cov_fac = self._read_physical()
         self._mass: u.Quantity = mass
         self._age: u.Quantity = age
         self._av: u.Quantity | None = av
         self._feh: np.ndarray = feh
+        self._cov_fac: np.ndarray | None = cov_fac
+
+        # Physical quantities drawn from an absent or delta PDF are
+        # constant across the library, so cannot be inferred: their
+        # dimension of a kernel density estimate would have zero spread.
+        # cov_fac cannot be inferred either in a library without nebular
+        # emission, which does not record it, even if it stores a covFac
+        # PDF.
+        self._singular: frozenset[str] = frozenset(
+            q for q, name in QUANTITY_PDFS.items()
+            if name not in self.pdfs or self.pdfs[name].getMin() == self.pdfs[name].getMax()
+            or (q == "cov_fac" and cov_fac is None))
         self._sampling_density: np.ndarray = self._compute_sampling_density()
 
         # Settings, each checked by its own setter
         self._kdes: dict[tuple[str, ...], KDE] = {}
         # The filter sets whose estimates use the default bandwidth, which
-        # follows bw_phot and bw_phys
+        # follows bw_phot, bw_phys, and bw_cov
         self._default_bw: set[tuple[str, ...]] = set()
         self._bw_phot: float = 0.1
         self._bw_phys: float = 0.1
+        self._bw_cov: float = 0.05
         self._pobs: ProbSpec = None
         self._priors: ProbSpec = None
         # pobs and priors as arrays (a callable's result, cached so that
@@ -535,6 +553,7 @@ class cluster_slug(slug_reader):
             if inference_quantities is None else inference_quantities)
         self.bw_phot = bw_phot
         self.bw_phys = bw_phys
+        self.bw_cov = bw_cov
         self.abstol = abstol
         self.reltol = reltol
         self.use_nebular = self._has_nebular if use_nebular is None else use_nebular
@@ -563,7 +582,8 @@ class cluster_slug(slug_reader):
         each cluster's physical properties (a read-only array): the
         product, over the physical quantities that are not singular, of
         the library's PDF for that quantity evaluated at the cluster's
-        value of it (mass in Msun, age in yr, A_V in mag, [Fe/H]).
+        value of it (mass in Msun, age in yr, A_V in mag, [Fe/H],
+        covering factor).
         Computed on construction.
         """
         return self._sampling_density
@@ -661,13 +681,15 @@ class cluster_slug(slug_reader):
     def inference_quantities(self) -> list[str]:
         """
         list of str : quantities to infer (a copy; assign to change it):
-        any of "mass", "age", "A_V", and "metallicity", and the names
-        of any of the library's filters, so that, e.g., Q(HI) can be
-        inferred from photometry in other filters. A physical quantity
-        must not be singular in the library: drawn from a PDF that is
-        absent (e.g. A_V without extinction) or a delta distribution
-        (e.g. a single [Fe/H]), since it is then the same for every
-        cluster. No filter named here may also be in any filter set.
+        any of "mass", "age", "A_V", "metallicity", and "cov_fac" (the
+        nebular covering factor), and the names of any of the library's
+        filters, so that, e.g., Q(HI) can be inferred from photometry in
+        other filters. A physical quantity must not be singular in the
+        library: drawn from a PDF that is absent (e.g. A_V without
+        extinction) or a delta distribution (e.g. a single [Fe/H]),
+        since it is then the same for every cluster, or, for cov_fac,
+        not recorded, because the library has no nebular emission. No
+        filter named here may also be in any filter set.
 
         Raises
         ------
@@ -698,7 +720,8 @@ class cluster_slug(slug_reader):
         singular = [q for q in quantities if q in self._singular]
         if singular:
             raise ValueError(f"cannot infer {singular}: the library draws them from a PDF that is "
-                             "absent or a delta distribution, so they are the same for every cluster")
+                             "absent or a delta distribution, so they are the same for every cluster, "
+                             "or does not record them (cov_fac, without nebular emission)")
         self._check_disjoint([list(fs) for fs in self._kdes], quantities)
         self._inference_quantities = quantities
 
@@ -754,9 +777,9 @@ class cluster_slug(slug_reader):
     def bw_phys(self) -> float:
         """
         float : bandwidth of the default kernel in the physical
-        quantities (positive; see add_filterset()): in dex for mass and
-        age, which the estimates store as log10, in mag for A_V, and in
-        dex for [Fe/H].
+        quantities other than cov_fac (positive; see add_filterset()):
+        in dex for mass and age, which the estimates store as log10, in
+        mag for A_V, and in dex for [Fe/H]. See bw_cov for cov_fac.
 
         Raises
         ------
@@ -775,6 +798,32 @@ class cluster_slug(slug_reader):
     @bw_phys.setter
     def bw_phys(self, value: Any) -> None:
         self._bw_phys = _check_bandwidth(value, "bw_phys")
+        self._update_default_bandwidths()
+
+    @property
+    def bw_cov(self) -> float:
+        """
+        float : bandwidth of the default kernel in the nebular covering
+        factor, cov_fac, which is dimensionless (positive; see
+        add_filterset()).
+
+        Raises
+        ------
+        TypeError
+            On setting, if the value is not a real number.
+        ValueError
+            On setting, if the value is not finite and positive.
+
+        Notes
+        -----
+        As for bw_phot, setting bw_cov updates the bandwidth of every
+        kernel density estimate built with the default bandwidth.
+        """
+        return self._bw_cov
+
+    @bw_cov.setter
+    def bw_cov(self, value: Any) -> None:
+        self._bw_cov = _check_bandwidth(value, "bw_cov")
         self._update_default_bandwidths()
 
     @property
@@ -877,8 +926,8 @@ class cluster_slug(slug_reader):
         h2Inv : float or numpy.ndarray, optional
             The KDE's inverse squared bandwidth matrix, in any form KDE
             accepts. If None (the default), the default bandwidth, set
-            by bw_phot and bw_phys (see Notes), which then follows any
-            later change to them.
+            by bw_phot, bw_phys, and bw_cov (see Notes), which then
+            follows any later change to them.
 
         Raises
         ------
@@ -907,11 +956,13 @@ class cluster_slug(slug_reader):
           (e.g. photon/s, Lsun) is converted to its log10.
         - for "mass" and "age": log10 of the target mass (Msun) and of
           the cluster's age (yr);
-        - for "A_V" and "metallicity": A_V (mag) and [Fe/H], unlogged.
+        - for "A_V", "metallicity", and "cov_fac": A_V (mag), [Fe/H],
+          and the nebular covering factor, unlogged.
 
         The default bandwidth is diagonal: the kernel is exp(-d^T h2Inv
-        d), with h2Inv's diagonal entry 1 / bw_phys^2 for a physical
-        quantity, and, for a filter, 1 / bw_phot^2 if it is in
+        d), with h2Inv's diagonal entry 1 / bw_cov^2 for cov_fac,
+        1 / bw_phys^2 for any other physical quantity, and, for a
+        filter, 1 / bw_phot^2 if it is in
         magnitudes or 1 / (0.4 bw_phot)^2 if it is stored as log10, so
         that bw_phot is the same width in either unit.
 
@@ -919,9 +970,11 @@ class cluster_slug(slug_reader):
         by priors divided by the density from which the library drew
         the cluster's physical properties (the product of the library's
         PDFs for those physical quantities that are not singular). A
-        callable pobs or priors is called as f(mass, age, A_V, feh),
-        with mass (Msun), age (yr), and A_V (mag) astropy Quantities (A_V
-        None if the library has no extinction) and feh a numpy array.
+        callable pobs or priors is called as f(mass, age, A_V, feh,
+        cov_fac), with mass (Msun), age (yr), and A_V (mag) astropy
+        Quantities (A_V None if the library has no extinction), and feh
+        and cov_fac numpy arrays (cov_fac None if the library has no
+        nebular emission).
 
         Clusters with a non-finite value in any dimension (e.g. the log
         of a photon rate that is zero in every variant), or with zero or
@@ -992,7 +1045,8 @@ class cluster_slug(slug_reader):
         """
         filters = [c for c in columns if c not in PHYSICAL_QUANTITIES]
         units = dict(zip(filters, self._band_units(filters), strict=True))
-        widths = [self._bw_phys if c in PHYSICAL_QUANTITIES
+        widths = [self._bw_cov if c == "cov_fac"
+                  else self._bw_phys if c in PHYSICAL_QUANTITIES
                   else self._bw_phot if _is_mag_unit(units[c])
                   else 0.4 * self._bw_phot
                   for c in columns]
@@ -1000,7 +1054,7 @@ class cluster_slug(slug_reader):
 
     def _update_default_bandwidths(self) -> None:
         """
-        Set every default-bandwidth estimate's h2Inv from bw_phot and bw_phys.
+        Set every default-bandwidth estimate's h2Inv from bw_phot, bw_phys, and bw_cov.
         """
         for key in self._default_bw:
             kde = self._kdes[key]
@@ -1774,13 +1828,14 @@ class cluster_slug(slug_reader):
         Parameters
         ----------
         name : str
-            "mass", "age", "A_V", or "metallicity".
+            "mass", "age", "A_V", "metallicity", or "cov_fac".
 
         Returns
         -------
         numpy.ndarray of float
-            log10 of the target mass (Msun) or age (yr), or A_V (mag) or
-            [Fe/H] as they are, from the cached library values.
+            log10 of the target mass (Msun) or age (yr), or A_V (mag),
+            [Fe/H], or the covering factor as they are, from the cached
+            library values.
         """
         with np.errstate(divide="ignore", invalid="ignore"):
             if name == "mass":
@@ -1790,9 +1845,13 @@ class cluster_slug(slug_reader):
         if name == "A_V":
             assert self._av is not None  # A_V is singular, so never inferred, without extinction
             return np.asarray(self._av.to_value(u.mag), dtype=np.float64)
+        if name == "cov_fac":
+            assert self._cov_fac is not None  # cov_fac is singular, so never inferred, if not recorded
+            return self._cov_fac
         return self._feh
 
-    def _read_physical(self) -> tuple[u.Quantity, u.Quantity, u.Quantity | None, np.ndarray]:
+    def _read_physical(self) -> tuple[u.Quantity, u.Quantity, u.Quantity | None, np.ndarray,
+                                      np.ndarray | None]:
         """
         Read every library cluster's physical properties from disk.
 
@@ -1808,6 +1867,9 @@ class cluster_slug(slug_reader):
             extinction.
         feh : numpy.ndarray
             [Fe/H].
+        cov_fac : numpy.ndarray or None
+            Nebular covering factors, or None if the library does not
+            record them (it has no nebular emission).
         """
         clusters = self.clusters
         phot = self.cluster_phot
@@ -1817,7 +1879,12 @@ class cluster_slug(slug_reader):
         datasets = clusters.keys()
         av = cast(u.Quantity, clusters["A_V"]) if "A_V" in datasets else None
         feh = np.asarray(clusters["feh"], dtype=np.float64)
-        return mass, age, av, feh
+        cov_fac = None
+        if "cov_fac" in datasets:
+            data = clusters["cov_fac"]
+            cov_fac = np.asarray(cast(u.Quantity, data).value if isinstance(data, u.Quantity) else data,
+                                 dtype=np.float64)
+        return mass, age, av, feh, cov_fac
 
     def _compute_sampling_density(self) -> np.ndarray:
         """
@@ -1832,7 +1899,7 @@ class cluster_slug(slug_reader):
         """
         values = {"mass": self._mass.to_value(u.Msun), "age": self._age.to_value(u.yr),
                   "A_V": None if self._av is None else self._av.to_value(u.mag),
-                  "metallicity": self._feh}
+                  "metallicity": self._feh, "cov_fac": self._cov_fac}
         density = np.ones(self._size)
         for q, pdf_name in QUANTITY_PDFS.items():
             if q in self._singular:
@@ -1858,8 +1925,8 @@ class cluster_slug(slug_reader):
         -------
         numpy.ndarray of float or None
             spec itself if it is an array, a callable's result (called
-            with the cached mass, age, A_V, and [Fe/H]; see
-            add_filterset()), or None if spec is None.
+            with the cached mass, age, A_V, [Fe/H], and covering factor;
+            see add_filterset()), or None if spec is None.
 
         Raises
         ------
@@ -1870,7 +1937,8 @@ class cluster_slug(slug_reader):
         if spec is None:
             return None
         if callable(spec):
-            result = np.asarray(spec(self._mass, self._age, self._av, self._feh), dtype=np.float64)
+            result = np.asarray(spec(self._mass, self._age, self._av, self._feh, self._cov_fac),
+                                dtype=np.float64)
             return cast(np.ndarray, _check_prob_spec(result, f"{name} (the callable's result)",
                                                      self._size, at_most_one))
         return spec

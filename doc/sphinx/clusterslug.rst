@@ -36,8 +36,8 @@ The basic steps required to perform inference are as follows:
 
    Users can optionally also specify the following keywords in the constructor:
 
-   * ``bw_phot`` and ``bw_phys``: these control the bandwidths used for physical and photometric quantities in the kernel; see :ref:`ssec-cluster-slug-bandwidth` for details. Default bandwidths are 0.1 dex for physical quantities (0.1 mag for ``A_V``), and 0.1 mag for photometric quantities, with no correlation.
-   * ``inference_quantities``: the list of quantities to infer from photometry; defaults to whichever of ``["mass", "age", "A_V", "metallicity"]`` vary in the library, but users can choose to infer only a subset of these, and can also choose to infer photometric quantities that have not been observed (e.g., inferring the distribution of ionizing luminosity ``Q(HI)`` from longer-wavelength bands). Mass and age are automatically logged, so for example ``mass`` gives :math:`\log_{10} M` in units of :math:`M_\odot` as the inferred quantity, while ``A_V`` (in mag) and ``metallicity`` (:math:`[\mathrm{Fe/H}]`, already logarithmic) are used as-is.
+   * ``bw_phot``, ``bw_phys``, and ``bw_cov``: these control the bandwidths used for photometric quantities, for physical quantities other than the covering factor, and for the covering factor ``cov_fac``, respectively, in the kernel; see :ref:`ssec-cluster-slug-bandwidth` for details. Default bandwidths are 0.1 mag for photometric quantities, 0.1 dex for physical quantities (0.1 mag for ``A_V``), and 0.05 for ``cov_fac`` (which is dimensionless), with no correlation.
+   * ``inference_quantities``: the list of quantities to infer from photometry; defaults to whichever of ``["mass", "age", "A_V", "metallicity", "cov_fac"]`` vary in the library, but users can choose to infer only a subset of these, and can also choose to infer photometric quantities that have not been observed (e.g., inferring the distribution of ionizing luminosity ``Q(HI)`` from longer-wavelength bands). Mass and age are automatically logged, so for example ``mass`` gives :math:`\log_{10} M` in units of :math:`M_\odot` as the inferred quantity, while ``A_V`` (in mag), ``metallicity`` (:math:`[\mathrm{Fe/H}]`, already logarithmic), and ``cov_fac`` (the nebular covering factor, available only for libraries that include :ref:`sec-nebular`) are used as-is.
    * ``priors`` and ``pobs``: the prior probability and the probability of observational detection for each cluster in the library; see :ref:`ssec-cluster-slug-priors-pobs` for details.
 
 #. Add a set of photometric filters on which to perform inference, by doing
@@ -92,8 +92,11 @@ The basic steps required to perform inference are as follows:
 
    where ``dims`` is a list of integers or strings specifying which dimensions or quantities
    in ``inference_quantities`` are to be marginalized out. Thus for example to get the marginal
-   posterior PDF of log cluster mass for the default list of ``inference_quantities``, one would
-   use ``dims = ["age", "A_V", "metallicity"]``. Alternatively, the KDEs can also be used to
+   posterior PDF of log cluster mass for the default list of ``inference_quantities`` in a library
+   where all five physical quantities vary, one would use
+   ``dims = ["age", "A_V", "metallicity", "cov_fac"]``; more generally,
+   ``dims = [n for n in results.names if n != "mass"]`` marginalizes over everything except
+   mass, whichever quantities the library provides. Alternatively, the KDEs can also be used to
    directly compute confidence intervals on each of the ``inference_quantities`` by doing
 
    .. code-block:: python
@@ -232,7 +235,7 @@ rules and recommendations apply:
 
 * The output must include both the ``clusters`` and ``cluster_phot`` groups; see :ref:`sec-output`.
 * There can be no more than one output time per cluster, so either set the ``output_times`` keyword in :ref:`sec-parameters` to a PDF (recommended) or a single value.
-* In order to infer cluster mass, age, extinction, and metallicity, the ``CMF``, ``output_times``, ``AV``, and ``FeH`` parameters, respectively, in :ref:`sec-parameters` must be set to PDFs rather than single values; any quantity set to a single value will not be available for inference.
+* In order to infer cluster mass, age, extinction, metallicity, and nebular covering factor, the ``CMF``, ``output_times``, ``AV``, ``FeH``, and ``cov_fac`` parameters, respectively, in :ref:`sec-parameters` must be set to PDFs rather than single values; any quantity set to a single value will not be available for inference. The covering factor is also available for inference only if the library includes :ref:`sec-nebular`.
 * Every filter on which inference is to be performed must be available in the library, so set the ``filters`` keyword in :ref:`sec-parameters` appropriately.
 * If the library includes outputs with either :ref:`sec-extinction` or :ref:`sec-nebular`, these will be used by default when performing inference (though this can be overridden by the ``use_extinct`` and ``use_nebular`` keywords when constructing the ``cluster_slug`` object).
 * The size of the library, together with the typical photometric errors, will determine the bandwidth it is safe to use and the accuracy of the resulting inference (see :ref:`ssec-cluster-slug-bandwidth`). For photometric uncertainties at the :math:`\approx 0.1` mag level, libraries of :math:`>10^6`, and preferably :math:`\gtrsim 10^7`, clusters are recommended.
@@ -288,11 +291,12 @@ set by providing keywords to the constructor), and can be set to either numpy ar
 If they are set to arrays, these arrays must have the same length as the number of
 clusters in the library (available as the ``size`` property of the ``cluster_slug`` object),
 and each array element must be a non-negative real number; for ``pobs`` the number must be
-in :math:`[0,1]`. If these are set to callables, the callable must accept four arguments, which will contain the
-mass, age, visual extinction, and metallicity of every cluster in the library: the first three as
-``astropy.units.Quantity`` arrays of length ``size`` (the extinction argument is ``None`` if the
-library has no extinction), and the metallicity :math:`[\mathrm{Fe/H}]` as a plain numpy array of
-length ``size``. The callable must return as output
+in :math:`[0,1]`. If these are set to callables, the callable must accept five arguments, which will contain the
+mass, age, visual extinction, metallicity, and nebular covering factor of every cluster in the
+library: the first three as ``astropy.units.Quantity`` arrays of length ``size`` (the extinction
+argument is ``None`` if the library has no extinction), and the metallicity
+:math:`[\mathrm{Fe/H}]` and covering factor as plain numpy arrays of length ``size`` (the
+covering factor argument is ``None`` if the library has no nebular emission). The callable must return as output
 an array of shape ``size`` containing the prior or observation probability for each cluster
 (which must again be a non-negative real number, with ``pobs`` restricted to :math:`[0,1]`).
 
@@ -349,7 +353,9 @@ Third, choose your physical bandwidth in reasonable proportion to your photometr
 A difference of 1 mag corresponds to 0.4 dex, so the physical bandwidth in dex should
 be reasonably close (within a factor of around two) to the photometric bandwidth in mag.
 Choosing bandwidths that are farther apart than that will either excessively blur or
-induce artificial noise in the inferred physical quantities.
+induce artificial noise in the inferred physical quantities. This guideline does not apply to
+the covering factor ``cov_fac``, which is a dimensionless fraction between 0 and 1 rather than a
+logarithmic quantity, and so has its own bandwidth, ``bw_cov``.
 
 
 

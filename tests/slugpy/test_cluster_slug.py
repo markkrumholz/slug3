@@ -100,6 +100,38 @@ def _edited_copy(tmp_path: pathlib.Path, edit: Callable[[h5py.File], None]) -> s
     return str(path)
 
 
+COV_FAC_MIN = 0.2
+COV_FAC_PDF = ('format = "advanced"\nmethod = "stop_nearest"\nnormalized = true\n\n'
+               '[segment1]\ntype = "powerlaw"\nweight = 1.0\nmax = 1.0\n'
+               f'min = {COV_FAC_MIN}\nslope = 0.0\n')
+
+
+def _add_cov_fac(f: h5py.File, dataset: bool = True) -> None:
+    """
+    Make a copy of the example library record a varying covering factor.
+
+    The example library has no nebular emission, so records no covering
+    factors and stores no covFac PDF; this adds both, as a library drawn
+    with a flat nebular.cov_fac PDF would have them.
+
+    Parameters
+    ----------
+    f : h5py.File
+        The copy, opened for writing.
+    dataset : bool, optional
+        Whether to add the clusters/cov_fac dataset (default True), as
+        well as the covFac PDF.
+    """
+    pdfs = f["PDFs"]
+    clusters = f["clusters"]
+    assert isinstance(pdfs, h5py.Group) and isinstance(clusters, h5py.Group)
+    pdfs.attrs["covFac"] = COV_FAC_PDF
+    if dataset:
+        rng = np.random.default_rng(12345)
+        clusters.create_dataset("cov_fac", data=rng.uniform(COV_FAC_MIN, 1.0, LIBRARY_SIZE))
+        clusters["cov_fac"].attrs["units"] = ""
+
+
 def test_construction_defaults(lib: cluster_slug) -> None:
     """The example library is accepted, with the documented defaults."""
     assert lib.size == LIBRARY_SIZE
@@ -107,7 +139,7 @@ def test_construction_defaults(lib: cluster_slug) -> None:
     assert len(lib.filtersets) == 0 and len(lib.kdes) == 0
     assert lib.inference_quantities == ["mass", "age", "A_V", "metallicity"]
     assert lib.abstol == 1e-8 and lib.reltol == 1e-2
-    assert lib.bw_phot == 0.1 and lib.bw_phys == 0.1
+    assert lib.bw_phot == 0.1 and lib.bw_phys == 0.1 and lib.bw_cov == 0.05
     # The example has extincted, but not nebular, photometry
     assert lib.use_extinct is True and lib.use_nebular is False
     with pytest.raises(AttributeError):
@@ -141,13 +173,13 @@ def test_constructor_keywords() -> None:
     priors = np.full(LIBRARY_SIZE, 2.0)
     lib = cluster_slug(str(LIBRARY), pobs=pobs, priors=priors, filtersets=["Lbol"],
                        inference_quantities=["mass", "Q(HI)"], bw_phot=0.2, bw_phys=0.05,
-                       abstol=0.0, reltol=1e-3, use_nebular=False, use_extinct=False)
+                       bw_cov=0.02, abstol=0.0, reltol=1e-3, use_nebular=False, use_extinct=False)
     assert isinstance(lib.pobs, np.ndarray) and np.array_equal(lib.pobs, pobs)
     assert isinstance(lib.priors, np.ndarray) and np.array_equal(lib.priors, priors)
     assert list(lib.filtersets) == [("Lbol",)]
     assert lib.inference_quantities == ["mass", "Q(HI)"]
     assert lib.abstol == 0.0 and lib.reltol == 1e-3
-    assert lib.bw_phot == 0.2 and lib.bw_phys == 0.05
+    assert lib.bw_phot == 0.2 and lib.bw_phys == 0.05 and lib.bw_cov == 0.02
     assert lib.use_nebular is False and lib.use_extinct is False
 
     two = cluster_slug(str(LIBRARY), filtersets=[["Lbol"], ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]])
@@ -176,7 +208,7 @@ def test_pobs_and_priors_arrays_are_copied() -> None:
 def test_pobs_and_priors_validation(lib: cluster_slug) -> None:
     """pobs and priors accept None, arrays of the right size and range, and callables."""
     lib.pobs = np.linspace(0.0, 1.0, LIBRARY_SIZE)
-    lib.pobs = lambda m, a, av, feh: np.full(LIBRARY_SIZE, 0.5)  # pyright: ignore[reportUnknownLambdaType]
+    lib.pobs = lambda m, a, av, feh, cf: np.full(LIBRARY_SIZE, 0.5)  # pyright: ignore[reportUnknownLambdaType]
     lib.pobs = None
     lib.priors = np.linspace(0.0, 5.0, LIBRARY_SIZE)
     lib.priors = None
@@ -384,15 +416,16 @@ def test_add_filterset_weights() -> None:
     # Callable pobs and priors, with the expected argument types
     seen: list[tuple[type, ...]] = []
 
-    def prior(mass: u.Quantity, age: u.Quantity, av: u.Quantity, feh: np.ndarray) -> np.ndarray:
-        seen.append((type(mass), type(age), type(av), type(feh)))
+    def prior(mass: u.Quantity, age: u.Quantity, av: u.Quantity, feh: np.ndarray,
+              cov_fac: np.ndarray | None) -> np.ndarray:
+        seen.append((type(mass), type(age), type(av), type(feh), type(cov_fac)))
         assert mass.unit == u.Msun and age.unit == u.yr and av.unit == u.mag
         return np.asarray(mass.value) ** -1.0
 
     lib.pobs = None
     lib.priors = prior
     lib.add_filterset(["HST.WFC3_UVIS1.F814W"])
-    assert seen == [(u.Quantity, u.Quantity, u.Quantity, np.ndarray)]
+    assert seen == [(u.Quantity, u.Quantity, u.Quantity, np.ndarray, type(None))]
     clusters, phot = lib.clusters, lib.cluster_phot
     assert clusters is not None and phot is not None
     mass = _values(clusters["target_mass"])
@@ -473,10 +506,10 @@ def test_default_bandwidth() -> None:
 
     for bad, err in [(0.0, ValueError), (-0.1, ValueError), (np.inf, ValueError),
                      (np.nan, ValueError), ("0.1", TypeError), (True, TypeError)]:
-        for name in ["bw_phot", "bw_phys"]:
+        for name in ["bw_phot", "bw_phys", "bw_cov"]:
             with pytest.raises(err):
                 setattr(lib, name, bad)
-    assert lib.bw_phot == 0.3 and lib.bw_phys == 0.1
+    assert lib.bw_phot == 0.3 and lib.bw_phys == 0.1 and lib.bw_cov == 0.05
 
 
 def test_sampling_density() -> None:
@@ -525,7 +558,8 @@ def test_reweighting() -> None:
     # Callable priors: called once on setting, and not again when pobs changes
     calls: list[int] = []
 
-    def prior(mass: u.Quantity, age: u.Quantity, av: u.Quantity, feh: np.ndarray) -> np.ndarray:
+    def prior(mass: u.Quantity, age: u.Quantity, av: u.Quantity, feh: np.ndarray,
+              cov_fac: np.ndarray | None) -> np.ndarray:
         calls.append(1)
         return np.asarray(mass.value) ** -0.5
 
@@ -557,7 +591,7 @@ def test_reweighting() -> None:
 
     # A callable's result is checked like an array
     with pytest.raises(ValueError, match="callable"):
-        lib.pobs = lambda m, a, av, feh: np.full(LIBRARY_SIZE, 2.0)  # pyright: ignore[reportUnknownLambdaType]
+        lib.pobs = lambda m, a, av, feh, cf: np.full(LIBRARY_SIZE, 2.0)  # pyright: ignore[reportUnknownLambdaType]
     assert lib.pobs is None
 
 
@@ -1022,6 +1056,84 @@ def test_phot_convert_library() -> None:
     x0 = ab.kdes[tuple(filters)].dataset[5, :2]
     post = _one(ab.conditional(x0, errors=[0.1, 0.1] * u.ABmag))
     assert post.names == ["mass", "age", "A_V", "metallicity"]
+
+
+def test_cov_fac_unavailable_without_nebular(tmp_path: pathlib.Path, lib: cluster_slug) -> None:
+    """cov_fac cannot be inferred from a library that does not record it, even with a covFac PDF."""
+    assert "cov_fac" not in lib.inference_quantities
+    with pytest.raises(ValueError, match="cannot infer"):
+        lib.inference_quantities = ["mass", "cov_fac"]
+
+    # A varying covFac PDF, but no per-cluster values (nebular off): still
+    # singular, and its PDF is not part of the sampling density
+    path = _edited_copy(tmp_path, lambda f: _add_cov_fac(f, dataset=False))
+    pdf_only = cluster_slug(path)
+    assert pdf_only.pdfs["covFac"].getMin() < pdf_only.pdfs["covFac"].getMax()
+    assert pdf_only.inference_quantities == ["mass", "age", "A_V", "metallicity"]
+    with pytest.raises(ValueError, match="cannot infer"):
+        cluster_slug(path, inference_quantities=["cov_fac"])
+    assert np.array_equal(pdf_only.sampling_density, lib.sampling_density)
+
+
+def test_cov_fac_inference(tmp_path: pathlib.Path) -> None:
+    """A library that records a varying covering factor infers it, with its own bandwidth bw_cov."""
+    lib = cluster_slug(_edited_copy(tmp_path, _add_cov_fac))
+    assert lib.inference_quantities == ["mass", "age", "A_V", "metallicity", "cov_fac"]
+    clusters, phot = lib.clusters, lib.cluster_phot
+    assert clusters is not None and phot is not None
+    cov_fac = _values(clusters["cov_fac"])
+
+    # The sampling density includes the covFac PDF
+    assert np.allclose(lib.sampling_density,
+                       lib.pdfs["cmf"](_values(clusters["target_mass"]))
+                       * lib.pdfs["outTimeDist"](_values(phot["time"]))
+                       * lib.pdfs["avDist"](_values(clusters["A_V"]))
+                       * lib.pdfs["fehDist"](_values(clusters["feh"]))
+                       * lib.pdfs["covFac"](cov_fac))
+
+    # cov_fac is the last dimension, unlogged, with bandwidth bw_cov
+    filters = ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]
+    lib.add_filterset(filters)
+    kde = lib.kdes[tuple(filters)]
+    assert kde.names == filters + ["mass", "age", "A_V", "metallicity", "cov_fac"]
+    assert np.array_equal(kde.dataset[:, -1], cov_fac[kde.aux])
+    assert kde.h2Inv[-1, -1] == pytest.approx(1.0 / 0.05**2, rel=1e-14)
+    assert kde.h2Inv[-2, -2] == pytest.approx(1.0 / 0.1**2, rel=1e-14)
+    lib.bw_cov = 0.02
+    assert kde.h2Inv[-1, -1] == pytest.approx(1.0 / 0.02**2, rel=1e-14)
+    assert kde.h2Inv[-2, -2] == pytest.approx(1.0 / 0.1**2, rel=1e-14)
+    lib.bw_phys = 0.2
+    assert kde.h2Inv[-1, -1] == pytest.approx(1.0 / 0.02**2, rel=1e-14)
+
+    # Priors are divided by the full sampling density, covFac included,
+    # and a callable receives the covering factors as its fifth argument
+    lib.priors = np.ones(LIBRARY_SIZE)
+    want = 1.0 / lib.sampling_density[kde.aux]
+    assert np.allclose(kde.w, want / want.sum())
+    seen: list[np.ndarray | None] = []
+
+    def prior(mass: u.Quantity, age: u.Quantity, av: u.Quantity, feh: np.ndarray,
+              cov_fac: np.ndarray | None) -> np.ndarray:
+        seen.append(cov_fac)
+        return np.ones(LIBRARY_SIZE)
+
+    lib.priors = prior
+    assert len(seen) == 1 and seen[0] is not None and np.array_equal(seen[0], cov_fac)
+    lib.priors = None
+
+    # The posterior in cov_fac alone, for one library cluster's photometry
+    i = 17
+    x0 = kde.dataset[i, :2]
+    post = _one(lib.conditional(x0, marginalDims=["mass", "age", "A_V", "metallicity"], errors=0.05))
+    assert post.names == ["cov_fac"]
+    grid = np.linspace(0.0, 1.2, 25)
+    density = np.asarray(post.pdf(grid[:, np.newaxis], 0.0, 0.0))
+    assert np.all(np.isfinite(density)) and np.all(density >= 0.0) and np.any(density > 0.0)
+    pts, wts, rows = cast(tuple[np.ndarray, np.ndarray, np.ndarray],
+                          lib.conditional_sample(x0, marginalDims=["mass", "age", "A_V", "metallicity"],
+                                                 errors=0.05))
+    assert pts.shape[1] == 1 and np.array_equal(pts[:, 0], cov_fac[rows])
+    assert wts.shape == rows.shape
 
 
 def test_default_library(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
