@@ -92,8 +92,11 @@ The basic steps required to perform inference are as follows:
 
    where ``dims`` is a list of integers or strings specifying which dimensions or quantities
    in ``inference_quantities`` are to be marginalized out. Thus for example to get the marginal
-   posterior PDF of log cluster mass for the default list of ``inference_quantities``, one would
-   use ``dims = ["age", "A_V", "metallicity"]``. Alternatively, the KDEs can also be used to
+   posterior PDF of log cluster mass for the default list of ``inference_quantities`` in a library
+   where all five physical quantities vary, one would use
+   ``dims = ["age", "A_V", "metallicity", "cov_fac"]``; more generally,
+   ``dims = [n for n in results.names if n != "mass"]`` marginalizes over everything except
+   mass, whichever quantities the library provides. Alternatively, the KDEs can also be used to
    directly compute confidence intervals on each of the ``inference_quantities`` by doing
 
    .. code-block:: python
