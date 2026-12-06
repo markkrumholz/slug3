@@ -1182,7 +1182,7 @@ namespace kden {
             OwnedKernelDensityData<AuxType> data_;  /**< The kept points, in the dimensions R; their unnormalized weights; and their auxiliary data */
             std::vector<std::size_t> dims_;         /**< The kept dimensions R, in increasing order */
             Eigen::MatrixXd metric_;                /**< The conditional kernel metric M'_RR */ // NOLINT(misc-include-cleaner) -- Eigen::MatrixXd is provided by <Eigen/Dense> (included via Bandwidth.hpp); clang-tidy's IWYU mapping doesn't know that
-            double marginal_ = 0.0;                 /**< The marginal density over F at x0_F */
+            double marginal_ = 0.0;                 /**< The marginal density over F at x0_F (with limits, of the clamped points' estimate) */
         };
 
         /**
@@ -2172,7 +2172,10 @@ namespace kden {
      * reweighted, and pruned copies of the original ones, or for a
      * marginal, copies of them in the kept dimensions, with their
      * auxiliary data), a KernelDensity over them, and the kernel metric
-     * to evaluate it with. The points and
+     * to evaluate it with. For a conditional with limits (see
+     * KernelDensity::conditional()'s limitDims), the original estimate
+     * here and in marginal() is the one whose points have first been
+     * clamped to the limits. The points and
      * the view of them the KernelDensity refers to are held through a
      * pointer, so their addresses survive moving the
      * ConditionalDensity.
@@ -2249,7 +2252,9 @@ namespace kden {
         [[nodiscard]] auto dims() const -> const std::vector<std::size_t>& { return dims_; }
         /** @brief Density of the original estimate's marginal over the fixed dimensions, at x0_F
          *  @return p(x0_F), estimated from the points kept, so low by at
-         *    most a fraction massTol; p(x0_F, y) = marginal() pdf(y) */
+         *    most a fraction massTol; p(x0_F, y) = marginal() pdf(y).
+         *    With limits, p is the estimate whose points have first been
+         *    clamped to them (see KernelDensity::conditional()) */
         [[nodiscard]] auto marginal() const -> double { return marginal_; }
         /** @brief The kernel metric of the conditional estimate
          *  @return M'_RR (see KernelDensity::conditional()) */
@@ -2293,7 +2298,7 @@ namespace kden {
          * @param data The points (not yet normalized)
          * @param bandwidth The kernel metric
          * @param dims The kept dimensions
-         * @param marginal p(x0_F)
+         * @param marginal p(x0_F) (see marginal())
          * @param leafSize Leaf size of the tree
          */
         ConditionalDensity(OwnedKernelDensityData<AuxType>&& data, Bandwidth bandwidth,

@@ -4978,6 +4978,17 @@ def test_conditional_limits():
     for bad in ([0.0, 0.5, 0.0, 0.0], np.array([0.0, -1.0, 0.0, 1.0])):
         with pytest.raises(TypeError, match="limitDims"):
             kde.conditional(x0, limitDims=bad)
+    # Unsigned values that would wrap to -1 as int64 are rejected, and
+    # valid unsigned ones accepted
+    with pytest.raises(ValueError, match="limitDims"):
+        kde.conditional(x0, limitDims=np.array([2**64 - 1, 0, 0, 0], dtype=np.uint64))
+    same = kde.conditionalSample(x0, 1e-2, [3], bandwidth=bw, limitDims=np.array([0, 1, 0, 1], dtype=np.uint8))
+    assert all(np.array_equal(a, b) for a, b in zip(plain, same, strict=True))
+    # Shared limits are checked even for an empty batch, which is otherwise valid
+    empty = np.empty((0, 4))
+    assert kde.conditionalSample(empty, limitDims=[0, 0, 1, 0]) == []
+    with pytest.raises(ValueError, match="limitDims"):
+        kde.conditionalSample(empty, limitDims=[2, 0, 0, 0])
 
 def test_get_file_path(tmp_path, monkeypatch):
     """getFilePath searches the working directory, SLUG_DIR, and SLUG_DATA_PATH, in that order."""

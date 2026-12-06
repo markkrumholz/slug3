@@ -448,7 +448,9 @@ reweighted, and pruned copies of the original estimate's points, with
 their auxiliary data. Its pdf() is the conditional density p(y | x0)
 over the kept dimensions (see dims()), and marginal() the original
 estimate's marginal density at the fixed values, so that the original
-estimate at (x0, y) is marginal() * pdf(y).
+estimate at (x0, y) is marginal() * pdf(y). If conditional() was given
+limits (limitDims), both describe instead the estimate whose points
+have first been clamped to the limits (see conditional()).
 
 Also made by KernelDensity.marginalize(), as the marginal estimate over
 the kept dimensions: a conditional on no dimensions, whose points are
@@ -491,7 +493,10 @@ Returns
 -------
 marginal : float
     p(x0), estimated from the points kept, so low by at most a
-    fraction massTol.)doc";
+    fraction massTol. If conditional() was given limits (limitDims),
+    the density at x0 of the estimate whose points have first been
+    clamped to the limits, rather than of the original estimate (see
+    conditional()).)doc";
 
 static constexpr std::string_view condBandwidthDocstring = R"doc(The kernel metric of the conditional estimate.
 

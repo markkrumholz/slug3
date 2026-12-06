@@ -335,17 +335,31 @@ namespace kdenbind {
         {
             throw py::type_error("limitDims must be an array_like of integers");
         }
+        // Check every value before converting to int64, so that neither
+        // a large unsigned value (which would wrap) nor an invalid one in
+        // an empty batch's shared row is accepted
+        const char* const badValue = "limitDims values must be -1, 0, or +1";
+        if (kind == 'u')
+        {
+            const auto uarr = py::cast<py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>>(raw);
+            if (std::any_of(uarr.data(), uarr.data() + uarr.size(), [](const std::uint64_t v) -> bool { return v > 1; })) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            {
+                throw py::value_error(badValue);
+            }
+        }
         const auto arr = py::cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>(raw);
         const std::int64_t* p = arr.data();
+        if (std::any_of(p, p + arr.size(), [](const std::int64_t v) -> bool { return v < -1 || v > 1; })) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        {
+            throw py::value_error(badValue);
+        }
         std::vector<std::vector<int>> out(m, std::vector<int>(nDim));
         for (std::size_t i = 0; i < m; ++i)
         {
             const std::int64_t* src = shared ? p : p + (i * nDim); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
             for (std::size_t d = 0; d < nDim; ++d)
             {
-                const std::int64_t v = src[d]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                if (v < -1 || v > 1) { throw py::value_error("limitDims values must be -1, 0, or +1"); }
-                out[i][d] = static_cast<int>(v); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                out[i][d] = static_cast<int>(src[d]); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,cppcoreguidelines-pro-bounds-pointer-arithmetic)
             }
         }
         return out;
