@@ -4864,6 +4864,132 @@ def test_conditional_sample():
         kde.conditionalSample(np.full(3, np.nan), bandwidth=bw)
 
 
+
+def brute_conditional_limits(kde, m, x0, marginal_dims, limits):
+    """
+    Conditional weights and points with limits, by brute force.
+
+    Parameters
+    ----------
+    kde : KernelDensity
+        The estimate.
+    m : numpy.ndarray
+        Its full inverse squared bandwidth matrix.
+    x0 : numpy.ndarray
+        The point conditioned on, NaN in the kept dimensions.
+    marginal_dims : list of int
+        Dimensions marginalized over.
+    limits : numpy.ndarray of int
+        Each dimension's limit: -1 lower, +1 upper, 0 exact.
+
+    Returns
+    -------
+    dict
+        For each point with non-zero weight, keyed by its aux label: its
+        conditional weight w' and its position y' in the kept dimensions.
+    """
+    ndim = kde.nDim()
+    g = list(marginal_dims)
+    f = [d for d in range(ndim) if d not in g and not np.isnan(x0[d])]
+    r = [d for d in range(ndim) if d not in g and np.isnan(x0[d])]
+    a_dims = f + r
+    mp = m[np.ix_(a_dims, a_dims)]
+    if g:
+        mp = mp - m[np.ix_(a_dims, g)] @ np.linalg.inv(m[np.ix_(g, g)]) @ m[np.ix_(g, a_dims)]
+    nf = len(f)
+    k = np.linalg.solve(mp[nf:, nf:], mp[nf:, :nf])
+    s = mp[:nf, :nf] - mp[:nf, nf:] @ k
+    xf = kde.x[:, f].copy()
+    for j, d in enumerate(f):
+        if limits[d] < 0:
+            xf[:, j] = np.minimum(xf[:, j], x0[d])
+        elif limits[d] > 0:
+            xf[:, j] = np.maximum(xf[:, j], x0[d])
+    a = xf - x0[f]
+    w = kde.w * np.exp(-np.einsum("ij,jk,ik->i", a, s, a))
+    y = kde.x[:, r] + a @ k.T
+    return {int(lab): (wi, yi) for lab, wi, yi in zip(kde.aux, w, y, strict=True) if wi > 0.0}
+
+
+def test_conditional_limits():
+    """limitDims makes fixed values lower (-1) or upper (+1) limits, matching brute force."""
+    x, w = make_kde_points(1500, 4, 23)
+    kde = slug.KernelDensity(x, w, leafSize=8)
+    nan = np.nan
+    for m in (kde_test_metric(4), np.diag([2.0, 4.0, 1.0, 3.0])):
+        bw = slug.Bandwidth(m)
+        for x0, marg, lim in [(np.array([0.5, nan, -0.3, nan]), [], np.array([-1, 0, 1, 0])),
+                              (np.array([0.5, nan, -0.3, 0.0]), [3], np.array([1, 0, -1, 0])),
+                              (np.array([-1.0, nan, 0.4, 0.7]), [], np.array([0, 0, -1, 1]))]:
+            want = brute_conditional_limits(kde, m, x0, marg, lim)
+            pts, wts, aux = kde.conditionalSample(x0, 0.0, marg, bandwidth=bw, limitDims=lim)
+            assert sorted(aux.tolist()) == sorted(want)
+            for p_i, w_i, a_i in zip(pts, wts, aux, strict=True):
+                ww, wy = want[int(a_i)]
+                assert w_i == pytest.approx(ww, rel=1e-12)
+                assert np.allclose(p_i, wy, rtol=0.0, atol=1e-12)
+            # conditional() keeps the same points, its marginal the weights'
+            # sum times the fixed dimensions' normalization, and a KDE
+            # rebuilt from the sample is the conditional estimate
+            cd = kde.conditional(x0, 0.0, marg, bandwidth=bw, limitDims=lim)
+            fixed = [d for d in range(4) if d not in marg and not np.isnan(x0[d])]
+            s = np.linalg.inv(np.linalg.inv(m)[np.ix_(fixed, fixed)])
+            norm = np.sqrt(np.linalg.det(s)) / np.pi ** (0.5 * len(fixed))
+            assert cd.marginal() == pytest.approx(wts.sum() * norm, rel=1e-10)
+            rebuilt = slug.KernelDensity(pts.copy(), wts.copy(), aux.copy())
+            y = np.column_stack([np.linspace(-2.0, 2.0, 5)] * pts.shape[1])
+            assert np.allclose(rebuilt.pdf(y, 0.0, 0.0, cd.bandwidth()), cd.pdf(y, 0.0, 0.0), rtol=1e-10)
+
+    # None, omitted, all zeros, and limits only on unfixed dimensions are the same
+    bw = slug.Bandwidth(kde_test_metric(4))
+    x0 = np.array([0.5, nan, -0.3, 0.0])
+    plain = kde.conditionalSample(x0, 1e-2, [3], bandwidth=bw)
+    for lim in (None, [0, 0, 0, 0], np.array([0, 1, 0, -1], dtype=np.int32)):
+        same = kde.conditionalSample(x0, 1e-2, [3], bandwidth=bw, limitDims=lim)
+        assert all(np.array_equal(a, b) for a, b in zip(plain, same, strict=True))
+
+    # A batch: limits shared by every point, or one row per point, each
+    # as for its point alone, with and without errors
+    q = np.array([[0.5, nan, -0.3, 0.0], [-0.6, nan, 0.2, 0.0], [1.0, nan, 0.8, 0.0]])
+    per_point = np.array([[-1, 0, 1, 0], [0, 0, -1, 0], [1, 0, 0, 0]])
+    cov = np.stack([0.01 * (i + 1) * np.eye(2) for i in range(3)])
+    for lim in (np.array([-1, 0, 1, 0]), per_point):
+        batch = kde.conditionalSample(q, 1e-2, [3], bandwidth=bw, limitDims=lim)
+        batch_err = kde.conditionalSample(q, 1e-2, [3], bandwidth=bw, errDims=[0, 2], errCov=cov, limitDims=lim)
+        cds = kde.conditional(q, 1e-2, [3], bandwidth=bw, limitDims=lim)
+        for i in range(3):
+            lim_i = lim if lim.ndim == 1 else lim[i]
+            alone = kde.conditionalSample(q[i], 1e-2, [3], bandwidth=bw, limitDims=lim_i)
+            full = np.zeros((4, 4))
+            full[np.ix_([0, 2], [0, 2])] = cov[i]
+            alone_err = kde.conditionalSample(q[i], 1e-2, [3], bandwidth=bw.convolveCov(full), limitDims=lim_i)
+            assert all(np.array_equal(a, b) for a, b in zip(batch[i], alone, strict=True))
+            assert all(np.array_equal(a, b) for a, b in zip(batch_err[i], alone_err, strict=True))
+            assert cds[i].marginal() == kde.conditional(q[i], 1e-2, [3], bandwidth=bw, limitDims=lim_i).marginal()
+
+    # Invalid limitDims
+    for bad in ([-1, 0, 1], [2, 0, 0, 0], [0, -2, 0, 0], np.zeros((3, 4), dtype=int)):
+        with pytest.raises(ValueError, match="limitDims"):
+            kde.conditional(x0, limitDims=bad)
+        with pytest.raises(ValueError, match="limitDims"):
+            kde.conditionalSample(x0, limitDims=bad)
+    with pytest.raises(ValueError, match="limitDims"):
+        kde.conditional(q, limitDims=np.zeros((2, 4), dtype=int))  # wrong number of rows
+    for bad in ([0.0, 0.5, 0.0, 0.0], np.array([0.0, -1.0, 0.0, 1.0])):
+        with pytest.raises(TypeError, match="limitDims"):
+            kde.conditional(x0, limitDims=bad)
+    # Unsigned values that would wrap to -1 as int64 are rejected, and
+    # valid unsigned ones accepted
+    with pytest.raises(ValueError, match="limitDims"):
+        kde.conditional(x0, limitDims=np.array([2**64 - 1, 0, 0, 0], dtype=np.uint64))
+    same = kde.conditionalSample(x0, 1e-2, [3], bandwidth=bw, limitDims=np.array([0, 1, 0, 1], dtype=np.uint8))
+    assert all(np.array_equal(a, b) for a, b in zip(plain, same, strict=True))
+    # Shared limits are checked even for an empty batch, which is otherwise valid
+    empty = np.empty((0, 4))
+    assert kde.conditionalSample(empty, limitDims=[0, 0, 1, 0]) == []
+    with pytest.raises(ValueError, match="limitDims"):
+        kde.conditionalSample(empty, limitDims=[2, 0, 0, 0])
+
 def test_get_file_path(tmp_path, monkeypatch):
     """getFilePath searches the working directory, SLUG_DIR, and SLUG_DATA_PATH, in that order."""
     # Found relative to the working directory, and with a prefix in the source tree

@@ -24,6 +24,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -490,12 +491,20 @@ namespace kden {
          * @param bandwidth The kernel's inverse squared bandwidth
          *   matrix, for nDim dimensions; must not be reduced
          * @param leafSize Leaf size of the result's tree
+         * @param limitDims Either empty (the default: every fixed
+         *   dimension is fixed exactly), or one element per dimension,
+         *   each -1, 0, or +1: for a dimension in F, 0 fixes it exactly
+         *   at x0, as without limitDims, while -1 makes x0's value a
+         *   lower limit on it (the set L) and +1 an upper limit (the set
+         *   U); see details. Elements for dimensions not in F (NaN in
+         *   x0, or in marginalDims) have no effect.
          * @return The conditional estimate p(y | x0_F) over the
          *   dimensions in R, as a ConditionalDensity
          * @throws std::invalid_argument if x0 or bandwidth is not for
          *   nDim dimensions, bandwidth is reduced, marginalDims has a
          *   dimension not below nDim or a repeated one, F or R is empty,
-         *   or massTol is not in [0, 1)
+         *   massTol is not in [0, 1), or limitDims is neither empty nor
+         *   nDim elements each -1, 0, or +1
          * @throws std::domain_error if the bandwidth's blocks needed
          *   are not positive definite, or every point's conditional
          *   weight underflows to zero (x0_F is too far from every point)
@@ -510,15 +519,31 @@ namespace kden {
          * with K = M'_RR^-1 M'_RF and S = M'_FF - M'_FR M'_RR^-1 M'_RF,
          * the reduction of M over G and R together. So the estimate at
          * (x0_F, y) is itself a kernel density estimate in y, with kernel
-         * metric M'_RR, points y'_i = x_i,R + K (x_i,F - x0_F), and
-         * weights w'_i = w_i exp(-a_i^T S a_i).
+         * metric M'_RR, points y'_i = x_i,R - K a_i, and weights
+         * w'_i = w_i exp(-a_i^T S a_i).
+         *
+         * Limits change only a: in a dimension of L, a_L = max(x0_L -
+         * x_L, 0), and in a dimension of U, a_U = min(x0_U - x_U, 0),
+         * so that a point on the allowed side of the limit (x_L >= x0_L,
+         * or x_U <= x0_U) is weighted and shifted as if it lay exactly on
+         * it. Equivalently, each point's coordinate in such a dimension
+         * is first replaced by the clamped value min(x_L, x0_L) or
+         * max(x_U, x0_U), and then the formulas above apply unchanged,
+         * with the same M', K, and S. Clamping is monotone in each
+         * coordinate separately, so it maps a tree node's bounding box
+         * onto exactly the box with clamped corners; bounding a^T S a
+         * over that box (below) is thus as rigorous as without limits.
+         * With limits, marginal() is the density at x0_F of the
+         * estimate whose points have first been clamped this way, not
+         * the marginal density over F at x0_F.
          *
          * Most points' weights w'_i are negligible, so only those that
          * matter are kept. The tree is walked as in pdf(), with each
          * node's total conditional weight bounded by its weight times
          * exp(-a^T S a) at the bounds of a^T S a over its box (see
-         * Bandwidth::BoxBounder; dimensions in G and R are ignored, so
-         * a tree built with them in noSplitDims suits these queries).
+         * Bandwidth::BoxBounder, with the box clamped for limits;
+         * dimensions in G and R are ignored, so a tree built with them in
+         * noSplitDims suits these queries).
          * The node with the largest upper bound is opened until the
          * upper bounds of the unopened interior nodes sum to at most
          * massTol / 2 of the total weight, and those nodes are dropped;
@@ -535,9 +560,10 @@ namespace kden {
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
             const Bandwidth& bandwidth,
-            const std::size_t leafSize = 16) const -> ConditionalDensity<AuxType>
+            const std::size_t leafSize = 16,
+            const std::vector<int>& limitDims = {}) const -> ConditionalDensity<AuxType>
         {
-            auto pts = conditionalPoints(x0, marginalDims, massTol, bandwidth);
+            auto pts = conditionalPoints(x0, marginalDims, massTol, bandwidth, limitDims);
             return ConditionalDensity<AuxType>(std::move(pts.data_), Bandwidth(pts.metric_),
                 std::move(pts.dims_), pts.marginal_, leafSize);
         }
@@ -548,6 +574,7 @@ namespace kden {
          * @param marginalDims As for conditional()
          * @param massTol As for conditional()
          * @param bandwidth As for conditional()
+         * @param limitDims As for conditional()
          * @return The points the conditional estimate p(y | x0_F) keeps,
          *   in the dimensions R (in increasing order), K x |R|,
          *   point-major; and their weights, K of them, w'_i = w_i
@@ -571,9 +598,10 @@ namespace kden {
         [[nodiscard]] auto conditionalSample(const std::vector<double>& x0,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const Bandwidth& bandwidth) const -> Sample
+            const Bandwidth& bandwidth,
+            const std::vector<int>& limitDims = {}) const -> Sample
         {
-            auto pts = conditionalPoints(x0, marginalDims, massTol, bandwidth);
+            auto pts = conditionalPoints(x0, marginalDims, massTol, bandwidth, limitDims);
             return {std::move(pts.data_.x_), std::move(pts.data_.w_), std::move(pts.data_.aux_)};
         }
 
@@ -582,14 +610,16 @@ namespace kden {
          * @param x0 As for the other overload
          * @param marginalDims As for the other overload
          * @param massTol As for the other overload
+         * @param limitDims As for the other overload
          * @return As for the other overload, with M the identity
          * @throws As for the other overload
          */
         [[nodiscard]] auto conditionalSample(const std::vector<double>& x0,
             const std::vector<std::size_t>& marginalDims,
-            const double massTol) const -> Sample
+            const double massTol,
+            const std::vector<int>& limitDims = {}) const -> Sample
         {
-            return conditionalSample(x0, marginalDims, massTol, this->euclidean_);
+            return conditionalSample(x0, marginalDims, massTol, this->euclidean_, limitDims);
         }
 
         /**
@@ -1152,7 +1182,7 @@ namespace kden {
             OwnedKernelDensityData<AuxType> data_;  /**< The kept points, in the dimensions R; their unnormalized weights; and their auxiliary data */
             std::vector<std::size_t> dims_;         /**< The kept dimensions R, in increasing order */
             Eigen::MatrixXd metric_;                /**< The conditional kernel metric M'_RR */ // NOLINT(misc-include-cleaner) -- Eigen::MatrixXd is provided by <Eigen/Dense> (included via Bandwidth.hpp); clang-tidy's IWYU mapping doesn't know that
-            double marginal_ = 0.0;                 /**< The marginal density over F at x0_F */
+            double marginal_ = 0.0;                 /**< The marginal density over F at x0_F (with limits, of the clamped points' estimate) */
         };
 
         /**
@@ -1161,6 +1191,7 @@ namespace kden {
          * @param marginalDims As for conditional()
          * @param massTol As for conditional()
          * @param bandwidth As for conditional()
+         * @param limitDims As for conditional()
          * @return The points and the rest (see ConditionalPoints)
          * @throws As for conditional()
          * @details
@@ -1170,7 +1201,8 @@ namespace kden {
         [[nodiscard]] auto conditionalPoints(const std::vector<double>& x0,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const Bandwidth& bandwidth) const -> ConditionalPoints
+            const Bandwidth& bandwidth,
+            const std::vector<int>& limitDims) const -> ConditionalPoints
         {
             // Sort the dimensions into fixed (F), kept (R), and
             // marginalized (G)
@@ -1189,6 +1221,7 @@ namespace kden {
                 throw std::invalid_argument("KernelDensity::conditional: massTol must be in [0, 1)");
             }
             auto [dimsF, dimsR, inG, inGR] = classifyDims(x0, marginalDims);
+            const auto [limits, hasLimits] = effectiveLimits(limitDims, dimsF);
 
             // The metrics: M' over F and R, S over F, and the shift K
             const Bandwidth mPrime = bandwidth.reduce(inG);
@@ -1198,7 +1231,7 @@ namespace kden {
             // Walk the tree, collecting the points of the leaves reached
             std::vector<double> xF(nDim, std::numeric_limits<double>::quiet_NaN());
             for (const std::size_t d : dimsF) { xF[d] = x0[d]; }
-            const auto [kept, keptMass] = selectConditional(xF, weightMetric, massTol);
+            const auto [kept, keptMass] = selectConditional(xF, weightMetric, massTol, limits, hasLimits);
             if (!(keptMass > 0.0))
             {
                 throw std::domain_error("KernelDensity::conditional: every point's conditional "
@@ -1219,7 +1252,13 @@ namespace kden {
             {
                 const auto [w, i] = kept[k]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 const auto pos = pts.position(i);
-                for (std::size_t f = 0; f < nF; ++f) { a(static_cast<Eigen::Index>(f)) = pos[dimsF[f]] - x0[dimsF[f]]; } // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                for (std::size_t f = 0; f < nF; ++f)
+                {
+                    // Clamping for a limit makes this a = x_F - x0_F, with
+                    // the limited elements of a set as for conditional()
+                    const std::size_t d = dimsF[f]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    a(static_cast<Eigen::Index>(f)) = clampToLimit(pos[d], x0[d], limits[d]) - x0[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                }
                 const Eigen::VectorXd ka = shift * a;
                 for (std::size_t r = 0; r < nR; ++r)
                 {
@@ -1246,15 +1285,17 @@ namespace kden {
          * @param marginalDims As for the other overload
          * @param massTol As for the other overload
          * @param leafSize As for the other overload
+         * @param limitDims As for the other overload
          * @return As for the other overload, with M the identity
          * @throws As for the other overload
          */
         [[nodiscard]] auto conditional(const std::vector<double>& x0,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const std::size_t leafSize = 16) const -> ConditionalDensity<AuxType>
+            const std::size_t leafSize = 16,
+            const std::vector<int>& limitDims = {}) const -> ConditionalDensity<AuxType>
         {
-            return conditional(x0, marginalDims, massTol, this->euclidean_, leafSize);
+            return conditional(x0, marginalDims, massTol, this->euclidean_, leafSize, limitDims);
         }
 
         /**
@@ -1378,11 +1419,15 @@ namespace kden {
          * @param bandwidth As for the single-point conditional(),
          *   shared by every point
          * @param leafSize As for the single-point conditional()
+         * @param limitDims Either empty (the default: no limits), or
+         *   one element per point, each as for the single-point
+         *   conditional()
          * @return One conditional density per point, each exactly as the
          *   single-point conditional() returns it
-         * @throws Any exception the single-point conditional() throws
-         *   for any one of the points (the first one caught, if several
-         *   do)
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   one element per point; otherwise, any exception the
+         *   single-point conditional() throws for any one of the points
+         *   (the first one caught, if several do)
          * @details
          * Runs the single-point conditional() for each point, in
          * parallel (dynamically scheduled) if built with OpenMP. Each
@@ -1395,11 +1440,16 @@ namespace kden {
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
             const Bandwidth& bandwidth,
-            const std::size_t leafSize = 16) const -> std::vector<ConditionalDensity<AuxType>>
+            const std::size_t leafSize = 16,
+            const std::vector<std::vector<int>>& limitDims = {}) const -> std::vector<ConditionalDensity<AuxType>>
         {
+            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
             return parallelEval<ConditionalDensity<AuxType>>(x0.size(),
                 [&](const std::size_t i) -> ConditionalDensity<AuxType>
-                { return conditional(x0[i], marginalDims, massTol, bandwidth, leafSize); }); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            {
+                return conditional(x0[i], marginalDims, massTol, bandwidth, leafSize, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    limitsFor(limitDims, i));
+            });
         }
 
         /**
@@ -1408,15 +1458,17 @@ namespace kden {
          * @param marginalDims As for the other overload
          * @param massTol As for the other overload
          * @param leafSize As for the other overload
+         * @param limitDims As for the other overload
          * @return As for the other overload, with M the identity
          * @throws As for the other overload
          */
         [[nodiscard]] auto conditional(const std::vector<std::vector<double>>& x0,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const std::size_t leafSize = 16) const -> std::vector<ConditionalDensity<AuxType>>
+            const std::size_t leafSize = 16,
+            const std::vector<std::vector<int>>& limitDims = {}) const -> std::vector<ConditionalDensity<AuxType>>
         {
-            return conditional(x0, marginalDims, massTol, this->euclidean_, leafSize);
+            return conditional(x0, marginalDims, massTol, this->euclidean_, leafSize, limitDims);
         }
 
         /**
@@ -1433,6 +1485,9 @@ namespace kden {
          * @param bandwidth As for the single-point conditional(),
          *   shared by every point
          * @param leafSize As for the single-point conditional()
+         * @param limitDims Either empty (the default: no limits), or
+         *   one element per point, each as for the single-point
+         *   conditional()
          * @return For each point x0[i], the conditional density given
          *   x0[i] with the kernel first convolved with its errors (see
          *   Bandwidth::convolveCov()): the posterior given a measurement
@@ -1440,7 +1495,8 @@ namespace kden {
          * @throws std::invalid_argument as for the errors version of
          *   pdf(), with errDims required to be fixed rather than merely
          *   specified; otherwise, as for the other overloads, and as for
-         *   Bandwidth::convolveCov()
+         *   Bandwidth::convolveCov(). A dimension with errors may also
+         *   be a limit, since it is fixed.
          */
         [[nodiscard]] auto conditional(const std::vector<std::vector<double>>& x0,
             const std::vector<std::size_t>& errDims,
@@ -1448,14 +1504,17 @@ namespace kden {
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
             const Bandwidth& bandwidth,
-            const std::size_t leafSize = 16) const -> std::vector<ConditionalDensity<AuxType>>
+            const std::size_t leafSize = 16,
+            const std::vector<std::vector<int>>& limitDims = {}) const -> std::vector<ConditionalDensity<AuxType>>
         {
             this->checkErrors(x0, errDims, errCov, marginalDims, "KernelDensity::conditional");
+            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
             return parallelEval<ConditionalDensity<AuxType>>(x0.size(),
                 [&](const std::size_t i) -> ConditionalDensity<AuxType>
             {
                 return conditional(x0[i], marginalDims, massTol, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    bandwidth.convolveCov(this->embedErrors(errDims, errCov[i])), leafSize); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    bandwidth.convolveCov(this->embedErrors(errDims, errCov[i])), leafSize, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    limitsFor(limitDims, i));
             });
         }
 
@@ -1468,11 +1527,15 @@ namespace kden {
          * @param massTol As for the single-point conditionalSample()
          * @param bandwidth As for the single-point conditionalSample(),
          *   shared by every point
+         * @param limitDims Either empty (the default: no limits), or
+         *   one element per point, each as for the single-point
+         *   conditionalSample()
          * @return One result per point, each exactly as the single-point
          *   conditionalSample() returns it
-         * @throws Any exception the single-point conditionalSample()
-         *   throws for any one of the points (the first one caught, if
-         *   several do)
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   one element per point; otherwise, any exception the
+         *   single-point conditionalSample() throws for any one of the
+         *   points (the first one caught, if several do)
          * @details
          * Runs the single-point conditionalSample() for each point, in
          * parallel (dynamically scheduled) if built with OpenMP.
@@ -1480,12 +1543,17 @@ namespace kden {
         [[nodiscard]] auto conditionalSample(const std::vector<std::vector<double>>& x0,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<Sample>
         {
+            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
             return parallelEval<Sample>(x0.size(),
                 [&](const std::size_t i) -> Sample
-                { return conditionalSample(x0[i], marginalDims, massTol, bandwidth); }); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            {
+                return conditionalSample(x0[i], marginalDims, massTol, bandwidth, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    limitsFor(limitDims, i));
+            });
         }
 
         /**
@@ -1493,15 +1561,17 @@ namespace kden {
          * @param x0 As for the other overload
          * @param marginalDims As for the other overload
          * @param massTol As for the other overload
+         * @param limitDims As for the other overload
          * @return As for the other overload, with M the identity
          * @throws As for the other overload
          */
         [[nodiscard]] auto conditionalSample(const std::vector<std::vector<double>>& x0,
             const std::vector<std::size_t>& marginalDims,
-            const double massTol) const
+            const double massTol,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<Sample>
         {
-            return conditionalSample(x0, marginalDims, massTol, this->euclidean_);
+            return conditionalSample(x0, marginalDims, massTol, this->euclidean_, limitDims);
         }
 
         /**
@@ -1517,6 +1587,9 @@ namespace kden {
          * @param massTol As for the single-point conditionalSample()
          * @param bandwidth As for the single-point conditionalSample(),
          *   shared by every point
+         * @param limitDims Either empty (the default: no limits), or
+         *   one element per point, each as for the single-point
+         *   conditionalSample()
          * @return For each point x0[i], the sample points, weights, and
          *   auxiliary data of the conditional estimate given x0[i] with the kernel first
          *   convolved with its errors, as the errors version of the
@@ -1529,15 +1602,18 @@ namespace kden {
             const std::vector<Eigen::MatrixXd>& errCov,
             const std::vector<std::size_t>& marginalDims,
             const double massTol,
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<Sample>
         {
             this->checkErrors(x0, errDims, errCov, marginalDims, "KernelDensity::conditionalSample");
+            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
             return parallelEval<Sample>(x0.size(),
                 [&](const std::size_t i) -> Sample
             {
                 return conditionalSample(x0[i], marginalDims, massTol, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    bandwidth.convolveCov(this->embedErrors(errDims, errCov[i]))); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    bandwidth.convolveCov(this->embedErrors(errDims, errCov[i])), // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    limitsFor(limitDims, i));
             });
         }
 
@@ -1633,6 +1709,109 @@ namespace kden {
         }
 
         /**
+         * @brief Check limitDims and restrict it to the fixed dimensions, for conditional()
+         * @param limitDims As for conditional()
+         * @param dimsF The fixed dimensions F
+         * @return One element per dimension: limitDims's for a dimension
+         *   in F, zero for any other (or for every one, if limitDims is
+         *   empty); and whether any is nonzero
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   nDim elements each -1, 0, or +1
+         */
+        [[nodiscard]] auto effectiveLimits(const std::vector<int>& limitDims,
+            const std::vector<std::size_t>& dimsF) const -> std::pair<std::vector<int>, bool>
+        {
+            const std::size_t nDim = this->nDim_;
+            std::vector<int> limits(nDim, 0);
+            if (limitDims.empty()) { return {std::move(limits), false}; }
+            if (limitDims.size() != nDim ||
+                !std::ranges::all_of(limitDims, [](const int l) -> bool { return l >= -1 && l <= 1; }))
+            {
+                throw std::invalid_argument("KernelDensity::conditional: limitDims must be empty or "
+                    "have nDim elements, each -1, 0, or +1");
+            }
+            bool any = false;
+            for (const std::size_t d : dimsF)
+            {
+                limits[d] = limitDims[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                any = any || limits[d] != 0; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            }
+            return {std::move(limits), any};
+        }
+
+        /**
+         * @brief A coordinate, clamped for a limit on it
+         * @param x The coordinate
+         * @param x0 The limit
+         * @param limit -1 if x0 is a lower limit, +1 if an upper limit,
+         *   0 if neither
+         * @return min(x, x0) for a lower limit, max(x, x0) for an upper
+         *   limit, x otherwise: the coordinate that puts a point on the
+         *   allowed side of a limit exactly on it (see conditional())
+         */
+        [[nodiscard]] static auto clampToLimit(const double x, const double x0, const int limit) -> double
+        {
+            if (limit < 0) { return std::min(x, x0); }
+            if (limit > 0) { return std::max(x, x0); }
+            return x;
+        }
+
+        /**
+         * @brief A point (or a box corner), clamped for limits
+         * @param x The point
+         * @param x0 The values limits apply to (as for clampToLimit())
+         * @param limits Each dimension's limit, as for clampToLimit()
+         * @param hasLimits Whether any element of limits is nonzero
+         * @param out Scratch space for the clamped point, nDim elements
+         *   (unused, and may be empty, if hasLimits is false)
+         * @return x itself if hasLimits is false; otherwise out, holding
+         *   x clamped dimension by dimension
+         */
+        [[nodiscard]] static auto clampPoint(const std::span<const double> x, const std::vector<double>& x0,
+            const std::vector<int>& limits, const bool hasLimits, std::vector<double>& out) -> std::span<const double>
+        {
+            if (!hasLimits) { return x; }
+            for (std::size_t d = 0; d < out.size(); ++d)
+            {
+                out[d] = clampToLimit(x[d], x0[d], limits[d]); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            }
+            return out;
+        }
+
+        /**
+         * @brief Check that a batch has no limits, or limits for every point
+         * @param limitDims The limits, as for the batch conditional()
+         * @param nPoints The number of points
+         * @param who The caller, for the error message
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   one element per point
+         */
+        static void checkLimitCount(const std::vector<std::vector<int>>& limitDims,
+            const std::size_t nPoints, const std::string& who)
+        {
+            if (!limitDims.empty() && limitDims.size() != nPoints)
+            {
+                throw std::invalid_argument(who + ": limitDims must be empty or have one element "
+                    "per point");
+            }
+        }
+
+        /**
+         * @brief One point's limits, from a batch's
+         * @param limitDims The limits, as for the batch conditional();
+         *   checked by checkLimitCount()
+         * @param i The point
+         * @return limitDims[i], or an empty vector (no limits) if
+         *   limitDims is empty
+         */
+        [[nodiscard]] static auto limitsFor(const std::vector<std::vector<int>>& limitDims,
+            const std::size_t i) -> const std::vector<int>&
+        {
+            static const std::vector<int> none;
+            return limitDims.empty() ? none : limitDims[i]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+        }
+
+        /**
          * @brief The kernel metric and point shift of a conditional estimate
          * @param m The (possibly reduced) inverse squared bandwidth matrix, nDim x nDim
          * @param dimsF The fixed dimensions
@@ -1670,22 +1849,37 @@ namespace kden {
          * @param weightMetric The metric S of the conditional weights;
          *   must match xF
          * @param massTol As for conditional()
+         * @param limits Each dimension's limit (see effectiveLimits()):
+         *   -1 or +1 if xF's value in it is a lower or upper limit, 0
+         *   otherwise
+         * @param hasLimits Whether any element of limits is nonzero
          * @return The kept points, as (conditional weight, index into
          *   data()) pairs, and the sum of their weights
          * @details
          * See conditional(). Here each RefinementList entry's
          * "estimate" is a lower bound on the node's conditional weight
          * and its "uncertainty" an upper bound, so the list opens the
-         * node with the largest upper bound.
+         * node with the largest upper bound. With limits, each point,
+         * and each node's bounding box, is first clamped (see
+         * clampToLimit()); the clamped box is exactly the set of the
+         * box's clamped points, so its bounds remain rigorous.
          */
         [[nodiscard]] auto selectConditional(const std::vector<double>& xF,
             const Bandwidth& weightMetric,
-            const double massTol) const
+            const double massTol,
+            const std::vector<int>& limits,
+            const bool hasLimits) const
             -> std::pair<std::vector<std::pair<double, std::size_t>>, double>
         {
             const auto& pts = this->data_.get();
             const auto bound = weightMetric.boxBounder(xF);
             std::vector<double> scratch;
+
+            // Scratch for clamped points and boxes, used only with limits
+            const std::size_t nScratch = hasLimits ? this->nDim_ : 0;
+            std::vector<double> clamped(nScratch);
+            std::vector<double> clampedLo(nScratch);
+            std::vector<double> clampedHi(nScratch);
             RefinementList list;
             std::vector<std::pair<double, std::size_t>> candidates;
             double leafMass = 0.0;
@@ -1696,7 +1890,8 @@ namespace kden {
                 {
                     for (std::size_t i = node.start_; i < node.start_ + node.count_; ++i)
                     {
-                        const double w = pts.weight(i) * std::exp(-weightMetric.dist2(xF, pts.position(i), scratch));
+                        const auto pos = clampPoint(pts.position(i), xF, limits, hasLimits, clamped);
+                        const double w = pts.weight(i) * std::exp(-weightMetric.dist2(xF, pos, scratch));
                         if (w > 0.0)
                         {
                             candidates.emplace_back(w, i);
@@ -1706,7 +1901,9 @@ namespace kden {
                     if (slot != nullNode) { list.erase(slot); }
                     return;
                 }
-                const auto [r2min, r2max] = bound.bounds(this->nodeLo(idx), this->nodeHi(idx));
+                const auto [r2min, r2max] = bound.bounds(
+                    clampPoint(this->nodeLo(idx), xF, limits, hasLimits, clampedLo),
+                    clampPoint(this->nodeHi(idx), xF, limits, hasLimits, clampedHi));
                 const double w = nodeW_[idx]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 const double lo = w * std::exp(-r2max);
                 const double hi = w * std::exp(-r2min);
@@ -1975,7 +2172,10 @@ namespace kden {
      * reweighted, and pruned copies of the original ones, or for a
      * marginal, copies of them in the kept dimensions, with their
      * auxiliary data), a KernelDensity over them, and the kernel metric
-     * to evaluate it with. The points and
+     * to evaluate it with. For a conditional with limits (see
+     * KernelDensity::conditional()'s limitDims), the original estimate
+     * here and in marginal() is the one whose points have first been
+     * clamped to the limits. The points and
      * the view of them the KernelDensity refers to are held through a
      * pointer, so their addresses survive moving the
      * ConditionalDensity.
@@ -2052,7 +2252,9 @@ namespace kden {
         [[nodiscard]] auto dims() const -> const std::vector<std::size_t>& { return dims_; }
         /** @brief Density of the original estimate's marginal over the fixed dimensions, at x0_F
          *  @return p(x0_F), estimated from the points kept, so low by at
-         *    most a fraction massTol; p(x0_F, y) = marginal() pdf(y) */
+         *    most a fraction massTol; p(x0_F, y) = marginal() pdf(y).
+         *    With limits, p is the estimate whose points have first been
+         *    clamped to them (see KernelDensity::conditional()) */
         [[nodiscard]] auto marginal() const -> double { return marginal_; }
         /** @brief The kernel metric of the conditional estimate
          *  @return M'_RR (see KernelDensity::conditional()) */
@@ -2096,7 +2298,7 @@ namespace kden {
          * @param data The points (not yet normalized)
          * @param bandwidth The kernel metric
          * @param dims The kept dimensions
-         * @param marginal p(x0_F)
+         * @param marginal p(x0_F) (see marginal())
          * @param leafSize Leaf size of the tree
          */
         ConditionalDensity(OwnedKernelDensityData<AuxType>&& data, Bandwidth bandwidth,

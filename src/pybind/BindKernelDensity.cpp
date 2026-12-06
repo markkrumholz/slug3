@@ -241,6 +241,14 @@ errCov : array_like of float, shape (nErr, nErr) or (M, nErr, nErr), optional
     pdf(). Each point's kernel is convolved with its errors before
     conditioning, so that the result is the posterior given a
     measurement of that point with those errors.
+limitDims : array_like of int, shape (nDim,) or (M, nDim), optional
+    Which fixed values are limits rather than exact (default None:
+    none are). One element per dimension, each -1, 0, or +1: for a
+    dimension x0 fixes, 0 fixes it exactly, as without limitDims; -1
+    makes x0's value a lower limit on it, and +1 an upper limit. Shape
+    (nDim,) applies to every point; (M, nDim), only for M points, gives
+    each point its own. Elements for dimensions x0 does not fix (NaN,
+    or in marginalDims) have no effect. See Notes.
 
 Returns
 -------
@@ -255,11 +263,24 @@ ValueError
     is reduced, marginalDims is invalid, x0 fixes no dimension or
     every dimension, massTol is not in [0, 1), the bandwidth's blocks
     are not positive definite, or every point's conditional weight
-    underflows to zero; or if errDims or errCov is invalid, as for
-    pdf().
+    underflows to zero; if errDims or errCov is invalid, as for pdf();
+    or if limitDims has the wrong shape or a value other than -1, 0, or
+    +1.
+TypeError
+    If limitDims is not None or an array_like of integers.
 
 Notes
 -----
+With a = x0_F - x_F, for a library point x, in the fixed dimensions
+F, each point's weight in the result is its weight times exp(-a^T S
+a), and its position is shifted by -K a, with S and K functions of the
+bandwidth alone. A limit changes only a: for a lower limit, its element
+becomes max(x0 - x, 0), and for an upper limit, min(x0 - x, 0), so that
+a point on the allowed side of the limit is weighted and shifted as if
+it lay exactly on it. The result's marginal() is then the density at
+x0, in the fixed dimensions, of the estimate with its points so moved,
+rather than the marginal density of the estimate itself.
+
 A batch runs in parallel, one point per thread at a time, without the
 GIL.)doc";
 
@@ -286,6 +307,8 @@ errDims : list of int, optional
     As for conditional() (default: none).
 errCov : array_like of float, shape (nErr, nErr) or (M, nErr, nErr), optional
     As for conditional().
+limitDims : array_like of int, shape (nDim,) or (M, nDim), optional
+    As for conditional() (default None: no limits).
 
 Returns
 -------
@@ -297,12 +320,14 @@ sample : tuple of (numpy.ndarray, numpy.ndarray, numpy.ndarray), or list of such
     weight. The weights are not
     normalized: their sum times sqrt(det S) / pi^(nF / 2), with S the
     bandwidth reduced to the nF fixed dimensions, is the marginal
-    density at x0 (conditional()'s marginal()). A list of one tuple per
-    point for M points.
+    density at x0 (conditional()'s marginal(); see its Notes for its
+    meaning with limitDims). A list of one tuple per point for M points.
 
 Raises
 ------
 ValueError
+    As for conditional().
+TypeError
     As for conditional().
 
 Notes
@@ -423,7 +448,9 @@ reweighted, and pruned copies of the original estimate's points, with
 their auxiliary data. Its pdf() is the conditional density p(y | x0)
 over the kept dimensions (see dims()), and marginal() the original
 estimate's marginal density at the fixed values, so that the original
-estimate at (x0, y) is marginal() * pdf(y).
+estimate at (x0, y) is marginal() * pdf(y). If conditional() was given
+limits (limitDims), both describe instead the estimate whose points
+have first been clamped to the limits (see conditional()).
 
 Also made by KernelDensity.marginalize(), as the marginal estimate over
 the kept dimensions: a conditional on no dimensions, whose points are
@@ -466,7 +493,10 @@ Returns
 -------
 marginal : float
     p(x0), estimated from the points kept, so low by at most a
-    fraction massTol.)doc";
+    fraction massTol. If conditional() was given limits (limitDims),
+    the density at x0 of the estimate whose points have first been
+    clamped to the limits, rather than of the original estimate (see
+    conditional()).)doc";
 
 static constexpr std::string_view condBandwidthDocstring = R"doc(The kernel metric of the conditional estimate.
 
@@ -541,23 +571,25 @@ void bindKernelDensity(py::module_& m)
         .def("conditional", [](const KDE& kde, const kdenbind::QueryArray& x0, const double massTol,
                 const std::vector<std::size_t>& marginalDims, const py::object& bandwidth,
                 const std::size_t leafSize, const std::vector<std::size_t>& errDims,
-                const py::object& errCov) -> py::object
+                const py::object& errCov, const py::object& limitDims) -> py::object
             {
                 return kdenbind::conditional(kde, x0, massTol, marginalDims, bandwidth, leafSize, errDims,
-                    errCov, kden::Bandwidth::identity(kde.nDim()));
+                    errCov, limitDims, kden::Bandwidth::identity(kde.nDim()));
             }, conditionalDocstring.data(), py::arg("x0"), py::arg("massTol") = 1e-2,
             py::arg("marginalDims") = std::vector<std::size_t>{}, py::arg("bandwidth") = py::none(),
             py::arg("leafSize") = 16, py::arg("errDims") = std::vector<std::size_t>{},
-            py::arg("errCov") = py::none())
+            py::arg("errCov") = py::none(), py::arg("limitDims") = py::none())
         .def("conditionalSample", [](const KDE& kde, const kdenbind::QueryArray& x0, const double massTol,
                 const std::vector<std::size_t>& marginalDims, const py::object& bandwidth,
-                const std::vector<std::size_t>& errDims, const py::object& errCov) -> py::object
+                const std::vector<std::size_t>& errDims, const py::object& errCov,
+                const py::object& limitDims) -> py::object
             {
                 return kdenbind::conditionalSample(kde, x0, massTol, marginalDims, bandwidth, errDims, errCov,
-                    kden::Bandwidth::identity(kde.nDim()));
+                    limitDims, kden::Bandwidth::identity(kde.nDim()));
             }, conditionalSampleDocstring.data(), py::arg("x0"), py::arg("massTol") = 1e-2,
             py::arg("marginalDims") = std::vector<std::size_t>{}, py::arg("bandwidth") = py::none(),
-            py::arg("errDims") = std::vector<std::size_t>{}, py::arg("errCov") = py::none())
+            py::arg("errDims") = std::vector<std::size_t>{}, py::arg("errCov") = py::none(),
+            py::arg("limitDims") = py::none())
         .def("percentile", [](const KDE& kde, const std::size_t dim, const py::object& pct, const double relTol,
                 const double absTol, const py::object& bandwidth) -> py::object
             {
