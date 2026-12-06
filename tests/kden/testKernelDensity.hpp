@@ -12,7 +12,8 @@
  * marginalization against numerical integration, and its argument
  * checks; and conditional estimates (ConditionalDensity) against the
  * full estimate, exactly and within massTol's L1 bound, with and
- * without marginalized dimensions.
+ * without marginalized dimensions, and with upper and lower limits
+ * against brute force.
  * @date 2026-10-16
  * @copyright Copyright (c) 2026 Mark Krumholz. All rights reserved.
  */
@@ -1148,6 +1149,315 @@ inline auto testKernelDensityPercentile() -> int
     {
         std::cerr << "testKernelDensityPercentile: only " << thrown << " of 7 invalid calls threw\n";
         ++failures;
+    }
+    return failures;
+}
+
+/**
+ * @brief Brute-force conditional weights and points, with limits, for testConditionalLimits()
+ * @param kde The estimate
+ * @param x0 As for KernelDensity::conditional()
+ * @param marginalDims As for KernelDensity::conditional()
+ * @param limitDims As for KernelDensity::conditional() (non-empty)
+ * @param m The full (unreduced) inverse squared bandwidth matrix
+ * @return For every point with non-zero conditional weight, keyed by
+ *   its auxiliary data (original index): its weight w' and its
+ *   position y' in the kept dimensions, in increasing order of aux
+ * @details
+ * Computes M' (the Schur complement of m over the marginalized
+ * dimensions), K = M'_RR^-1 M'_RF, and S = M'_FF - M'_FR K directly,
+ * then for each point a = clamp(x_F) - x0_F, w' = w exp(-a^T S a),
+ * and y' = x_R + K a, as documented for KernelDensity::conditional().
+ */
+inline auto bruteConditionalLimits(const KDETest& kde, const std::vector<double>& x0,
+    const std::vector<std::size_t>& marginalDims, const std::vector<int>& limitDims,
+    const Eigen::MatrixXd& m) -> std::vector<std::tuple<std::size_t, double, std::vector<double>>>
+{
+    const std::size_t nDim = kde.nDim();
+    std::vector<std::size_t> dimsF;
+    std::vector<std::size_t> dimsR;
+    std::vector<std::size_t> dimsA;  // F and R: the dimensions not marginalized
+    for (std::size_t d = 0; d < nDim; ++d)
+    {
+        if (std::ranges::find(marginalDims, d) != marginalDims.end()) { continue; }
+        dimsA.push_back(d);
+        (std::isnan(x0[d]) ? dimsR : dimsF).push_back(d);
+    }
+    auto block = [&m](const std::vector<std::size_t>& rows, const std::vector<std::size_t>& cols) -> Eigen::MatrixXd
+    {
+        Eigen::MatrixXd out(static_cast<Eigen::Index>(rows.size()), static_cast<Eigen::Index>(cols.size()));
+        for (std::size_t r = 0; r < rows.size(); ++r)
+        {
+            for (std::size_t c = 0; c < cols.size(); ++c) { out(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) = m(static_cast<Eigen::Index>(rows[r]), static_cast<Eigen::Index>(cols[c])); }
+        }
+        return out;
+    };
+    // M' over the non-marginalized dimensions, indexed as in dimsA
+    Eigen::MatrixXd mPrime = block(dimsA, dimsA);
+    if (!marginalDims.empty())
+    {
+        mPrime -= block(dimsA, marginalDims) * block(marginalDims, marginalDims).inverse() * block(marginalDims, dimsA);
+    }
+    auto sub = [&](const std::vector<std::size_t>& rows, const std::vector<std::size_t>& cols) -> Eigen::MatrixXd
+    {
+        Eigen::MatrixXd out(static_cast<Eigen::Index>(rows.size()), static_cast<Eigen::Index>(cols.size()));
+        for (std::size_t r = 0; r < rows.size(); ++r)
+        {
+            const auto ra = std::ranges::find(dimsA, rows[r]) - dimsA.begin();
+            for (std::size_t c = 0; c < cols.size(); ++c)
+            {
+                out(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) = mPrime(ra, std::ranges::find(dimsA, cols[c]) - dimsA.begin());
+            }
+        }
+        return out;
+    };
+    const Eigen::MatrixXd k = sub(dimsR, dimsR).inverse() * sub(dimsR, dimsF);
+    const Eigen::MatrixXd sMat = sub(dimsF, dimsF) - (sub(dimsF, dimsR) * k);
+
+    const auto& pts = kde.data();
+    std::vector<std::tuple<std::size_t, double, std::vector<double>>> out;
+    for (std::size_t i = 0; i < pts.size(); ++i)
+    {
+        const auto pos = pts.position(i);
+        Eigen::VectorXd a(static_cast<Eigen::Index>(dimsF.size()));
+        for (std::size_t f = 0; f < dimsF.size(); ++f)
+        {
+            const std::size_t d = dimsF[f];
+            const double x = limitDims[d] < 0 ? std::min(pos[d], x0[d]) : limitDims[d] > 0 ? std::max(pos[d], x0[d]) : pos[d];
+            a(static_cast<Eigen::Index>(f)) = x - x0[d];
+        }
+        const double w = pts.weight(i) * std::exp(-a.dot(sMat * a));
+        if (!(w > 0.0)) { continue; }
+        const Eigen::VectorXd ka = k * a;
+        std::vector<double> y(dimsR.size());
+        for (std::size_t r = 0; r < dimsR.size(); ++r) { y[r] = pos[dimsR[r]] + ka(static_cast<Eigen::Index>(r)); }
+        out.emplace_back(pts.aux(i), w, std::move(y));
+    }
+    std::ranges::sort(out, {}, [](const auto& t) -> std::size_t { return std::get<0>(t); });
+    return out;
+}
+
+/**
+ * @brief Check conditional() and conditionalSample() with upper and lower limits
+ * @return Number of failures
+ * @details
+ * Checks, for a diagonal and a correlated bandwidth: the weights and
+ * points against brute force (bruteConditionalLimits()), exactly
+ * (massTol = 0) and within massTol when pruned, which also checks that
+ * clamping the tree's boxes keeps their bounds rigorous; that limits
+ * which cannot bind (zero, on dimensions not fixed, or beyond every
+ * point) change nothing; that the batch versions, with and without
+ * errors, match the single-point ones point by point; and the argument
+ * checks on limitDims.
+ */
+inline auto testConditionalLimits() -> int
+{
+    int failures = 0;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    KDETestData owned = makeKDETestData(3000, 4, 2, 91);
+    auto data = owned.view();
+    const KDETest kde(data, 8);
+    const Eigen::MatrixXd corr = (0.2 * Eigen::MatrixXd::Identity(4, 4)) +
+        (0.8 * Eigen::MatrixXd::Ones(4, 4));
+    const Eigen::MatrixXd mCorr = 4.0 * Eigen::MatrixXd(corr.inverse());
+    const Eigen::MatrixXd mDiag = Eigen::Vector4d(2.0, 4.0, 1.0, 3.0).asDiagonal();
+    auto fail = [&failures](const std::string& what) -> void
+    {
+        std::cerr << "testConditionalLimits: " << what << "\n";
+        ++failures;
+    };
+    // A sample's (aux, weight, point) triples, in increasing order of aux
+    auto byAux = [](const KDETest::Sample& sample) -> std::vector<std::tuple<std::size_t, double, std::vector<double>>>
+    {
+        const auto& [x, w, aux] = sample;
+        const std::size_t nR = x.size() / w.size();
+        std::vector<std::tuple<std::size_t, double, std::vector<double>>> out;
+        for (std::size_t i = 0; i < w.size(); ++i)
+        {
+            out.emplace_back(aux[i], w[i], std::vector<double>(x.begin() + static_cast<std::ptrdiff_t>(i * nR),
+                x.begin() + static_cast<std::ptrdiff_t>((i + 1) * nR)));
+        }
+        std::ranges::sort(out, {}, [](const auto& t) -> std::size_t { return std::get<0>(t); });
+        return out;
+    };
+
+    // Against brute force: exactly, and pruned within massTol
+    struct Case
+    {
+        std::vector<double> x0;
+        std::vector<std::size_t> marginalDims;
+        std::vector<int> limits;
+    };
+    const std::vector<Case> cases{
+        {.x0 = {0.4, nan, -0.3, nan}, .marginalDims = {}, .limits = {-1, 0, 1, 0}},
+        {.x0 = {0.4, nan, -0.3, 0.0}, .marginalDims = {3}, .limits = {1, 0, -1, 0}},
+        {.x0 = {-0.5, nan, 0.2, nan}, .marginalDims = {}, .limits = {-1, 0, -1, 0}},
+        {.x0 = {0.1, nan, 0.6, 1.0}, .marginalDims = {}, .limits = {0, 0, 1, 1}},
+    };
+    for (const auto& [mName, m] : {std::pair<std::string, Eigen::MatrixXd>{"correlated", mCorr},
+                                    std::pair<std::string, Eigen::MatrixXd>{"diagonal", mDiag}})
+    {
+        const kden::Bandwidth bw(m);
+        for (std::size_t c = 0; c < cases.size(); ++c)
+        {
+            const auto& [x0, marginalDims, limits] = cases[c];
+            const std::string what = mName + " bandwidth, case " + std::to_string(c);
+            const auto want = bruteConditionalLimits(kde, x0, marginalDims, limits, m);
+            double wantTotal = 0.0;
+            for (const auto& t : want) { wantTotal += std::get<1>(t); }
+
+            // Exact: the same points and weights
+            const auto got = byAux(kde.conditionalSample(x0, marginalDims, 0.0, bw, limits));
+            bool ok = got.size() == want.size();
+            for (std::size_t i = 0; ok && i < got.size(); ++i)
+            {
+                const auto& [ga, gw, gy] = got[i];
+                const auto& [wa, ww, wy] = want[i];
+                ok = ga == wa && std::abs(gw - ww) <= 1e-12 * ww && gy.size() == wy.size();
+                for (std::size_t r = 0; ok && r < gy.size(); ++r) { ok = std::abs(gy[r] - wy[r]) <= 1e-12; }
+            }
+            if (!ok) { fail(what + ": exact sample differs from brute force"); }
+
+            // The conditional estimate keeps the same points, and its
+            // marginal is the weights' sum times S's normalization
+            const auto cd = kde.conditional(x0, marginalDims, 0.0, bw, 16, limits);
+            std::vector<bool> inGR(4, false);
+            std::size_t nF = 0;
+            for (std::size_t d = 0; d < 4; ++d)
+            {
+                inGR[d] = std::isnan(x0[d]) || std::ranges::find(marginalDims, d) != marginalDims.end();
+                if (!inGR[d]) { ++nF; }
+            }
+            const double wantMarginal = wantTotal * std::sqrt(bw.reduce(inGR).det()) /
+                std::pow(std::numbers::pi, 0.5 * static_cast<double>(nF));
+            if (cd.data().size() != want.size() || std::abs(cd.marginal() - wantMarginal) > 1e-10 * wantMarginal)
+            {
+                fail(what + ": conditional() keeps different points, or has the wrong marginal");
+            }
+
+            // Pruned: every kept weight exact, and at most massTol of the total dropped
+            for (const double massTol : {1e-3, 1e-2, 1e-1})
+            {
+                const auto pruned = byAux(kde.conditionalSample(x0, marginalDims, massTol, bw, limits));
+                double kept = 0.0;
+                bool exact = true;
+                std::size_t j = 0;
+                for (const auto& [ga, gw, gy] : pruned)
+                {
+                    while (j < want.size() && std::get<0>(want[j]) < ga) { ++j; }
+                    exact = exact && j < want.size() && std::get<0>(want[j]) == ga &&
+                        std::abs(gw - std::get<1>(want[j])) <= 1e-12 * gw;
+                    kept += gw;
+                }
+                if (!exact || kept < (1.0 - massTol) * wantTotal * (1.0 - 1e-12))
+                {
+                    fail(what + ", massTol = " + std::to_string(massTol) + ": kept " + std::to_string(kept / wantTotal) +
+                        " of the total weight, or kept weights differ from brute force");
+                }
+            }
+        }
+    }
+
+    // Limits that cannot bind change nothing: none, all zero, or nonzero
+    // only on kept and marginalized dimensions
+    const kden::Bandwidth bw(mCorr);
+    {
+        const std::vector<double> x0{0.4, nan, -0.3, 0.0};
+        const std::vector<std::size_t> marginalDims{3};
+        const auto plain = kde.conditionalSample(x0, marginalDims, 1e-2, bw);
+        if (kde.conditionalSample(x0, marginalDims, 1e-2, bw, {}) != plain ||
+            kde.conditionalSample(x0, marginalDims, 1e-2, bw, {0, 0, 0, 0}) != plain ||
+            kde.conditionalSample(x0, marginalDims, 1e-2, bw, {0, -1, 0, 1}) != plain)
+        {
+            fail("limits that cannot bind changed the sample");
+        }
+    }
+
+    // A limit beyond every point, on the only fixed dimension: every
+    // point keeps its weight, unshifted
+    {
+        const auto& pts = kde.data();
+        double lo = std::numeric_limits<double>::infinity();
+        double hi = -lo;
+        for (std::size_t i = 0; i < pts.size(); ++i)
+        {
+            lo = std::min(lo, pts.position(i)[0]);
+            hi = std::max(hi, pts.position(i)[0]);
+        }
+        for (const auto& [x, limit] : {std::pair<double, int>{lo - 1.0, -1}, std::pair<double, int>{hi + 1.0, 1}})
+        {
+            const auto got = byAux(kde.conditionalSample({x, nan, nan, nan}, {}, 0.0, bw, {limit, 0, 0, 0}));
+            bool ok = got.size() == pts.size();
+            for (std::size_t i = 0; ok && i < pts.size(); ++i)
+            {
+                // Data aux values are 0, ..., N - 1, so got[aux] is that point
+                const std::size_t a = pts.aux(i);
+                const auto& [ga, gw, gy] = got[a];
+                const auto pos = pts.position(i);
+                ok = ga == a && gw == pts.weight(i) && gy == std::vector<double>{pos[1], pos[2], pos[3]};
+            }
+            if (!ok) { fail(std::string("a ") + (limit < 0 ? "lower" : "upper") + " limit beyond every point changed weights or points"); }
+        }
+    }
+
+    // Batches, with per-point limits, with and without errors (also on a
+    // limited dimension), and the Euclidean metric
+    {
+        const std::vector<std::vector<double>> pts{{0.4, nan, -0.3, 0.0}, {-0.8, nan, 0.6, 0.0},
+            {1.1, nan, 1.4, 0.0}, {0.0, nan, 0.0, 0.0}};
+        const std::vector<std::vector<int>> limits{{-1, 0, 1, 0}, {0, 0, -1, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}};
+        const std::vector<std::size_t> marginalDims{3};
+        const std::vector<std::size_t> errDims{0, 2};
+        const std::vector<Eigen::MatrixXd> errCov{0.01 * Eigen::MatrixXd::Identity(2, 2),
+            0.04 * Eigen::MatrixXd::Identity(2, 2), 0.09 * Eigen::MatrixXd::Identity(2, 2),
+            0.02 * Eigen::MatrixXd::Identity(2, 2)};
+        const auto samples = kde.conditionalSample(pts, marginalDims, 1e-2, bw, limits);
+        const auto samplesErr = kde.conditionalSample(pts, errDims, errCov, marginalDims, 1e-2, bw, limits);
+        const auto samplesEuclid = kde.conditionalSample(pts, marginalDims, 1e-2, limits);
+        const auto cds = kde.conditional(pts, marginalDims, 1e-2, bw, 16, limits);
+        const auto cdsErr = kde.conditional(pts, errDims, errCov, marginalDims, 1e-2, bw, 16, limits);
+        const auto cdsEuclid = kde.conditional(pts, marginalDims, 1e-2, 16, limits);
+        bool ok = samples.size() == pts.size() && samplesErr.size() == pts.size() &&
+            samplesEuclid.size() == pts.size() && cds.size() == pts.size() &&
+            cdsErr.size() == pts.size() && cdsEuclid.size() == pts.size();
+        for (std::size_t i = 0; ok && i < pts.size(); ++i)
+        {
+            Eigen::MatrixXd full = Eigen::MatrixXd::Zero(4, 4);
+            full(0, 0) = errCov[i](0, 0);
+            full(2, 2) = errCov[i](1, 1);
+            const kden::Bandwidth convolved = bw.convolveCov(full);
+            const auto one = kde.conditional(pts[i], marginalDims, 1e-2, bw, 16, limits[i]);
+            const auto oneErr = kde.conditional(pts[i], marginalDims, 1e-2, convolved, 16, limits[i]);
+            const auto oneEuclid = kde.conditional(pts[i], marginalDims, 1e-2, 16, limits[i]);
+            ok = samples[i] == kde.conditionalSample(pts[i], marginalDims, 1e-2, bw, limits[i]) &&
+                samplesErr[i] == kde.conditionalSample(pts[i], marginalDims, 1e-2, convolved, limits[i]) &&
+                samplesEuclid[i] == kde.conditionalSample(pts[i], marginalDims, 1e-2, limits[i]) &&
+                std::ranges::equal(cds[i].data().x_, one.data().x_) && cds[i].marginal() == one.marginal() &&
+                std::ranges::equal(cdsErr[i].data().x_, oneErr.data().x_) && cdsErr[i].marginal() == oneErr.marginal() &&
+                std::ranges::equal(cdsEuclid[i].data().x_, oneEuclid.data().x_) &&
+                cdsEuclid[i].marginal() == oneEuclid.marginal();
+        }
+        if (!ok) { fail("batch conditional or conditionalSample with limits differs from the single-point version"); }
+
+        // A wrong number of per-point limits
+        int thrown = 0;
+        const std::vector<std::vector<int>> tooFew(limits.begin(), limits.end() - 1);
+        try { (void)kde.conditional(pts, marginalDims, 1e-2, bw, 16, tooFew); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditional(pts, errDims, errCov, marginalDims, 1e-2, bw, 16, tooFew); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditionalSample(pts, marginalDims, 1e-2, bw, tooFew); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditionalSample(pts, errDims, errCov, marginalDims, 1e-2, bw, tooFew); } catch (const std::invalid_argument&) { ++thrown; }
+        if (thrown != 4) { fail("only " + std::to_string(thrown) + " of 4 batches with the wrong number of limits threw"); }
+    }
+
+    // Invalid limitDims: the wrong length, or a value other than -1, 0, +1
+    {
+        const std::vector<double> x0{0.4, nan, -0.3, nan};
+        int thrown = 0;
+        try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {-1, 0, 1}); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {-1, 0, 1, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {2, 0, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditionalSample(x0, {}, 0.0, bw, {0, -2, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
+        if (thrown != 4) { fail("only " + std::to_string(thrown) + " of 4 invalid limitDims threw"); }
     }
     return failures;
 }

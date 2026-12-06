@@ -301,6 +301,57 @@ namespace kdenbind {
     }
 
     /**
+     * @brief Interpret the limitDims argument of conditional() and conditionalSample()
+     * @param limitDims None, or an array_like of integers: shape (nDim,),
+     *   shared by every point, or (M, nDim), one row per point (only
+     *   for a batch)
+     * @param m Number of points
+     * @param nDim Number of dimensions
+     * @param single Whether x0 was a single point, rather than a batch
+     * @return Empty for None; otherwise one vector of nDim limits per
+     *   point
+     * @throws py::type_error if limitDims is not an array of integers
+     * @throws py::value_error if it has the wrong shape, or a value
+     *   other than -1, 0, or +1
+     */
+    inline auto batchLimits(const py::object& limitDims, const std::size_t m, const std::size_t nDim,
+        const bool single) -> std::vector<std::vector<int>>
+    {
+        if (limitDims.is_none()) { return {}; }
+        const py::array raw = py::array::ensure(limitDims);
+        if (!raw) { throw py::type_error("limitDims must be None or an array_like of integers"); }
+        const auto n = static_cast<py::ssize_t>(nDim);
+        const bool shared = raw.ndim() == 1 && raw.shape(0) == n;
+        const bool each = !single && raw.ndim() == 2 && static_cast<std::size_t>(raw.shape(0)) == m &&
+            raw.shape(1) == n;
+        if (!shared && !each)
+        {
+            throw py::value_error(std::string("limitDims must have shape (nDim,)") +
+                (single ? "" : " or (M, nDim), one row per point,") + " with nDim = " + std::to_string(nDim) +
+                (single ? "" : " and M = " + std::to_string(m)));
+        }
+        const char kind = raw.dtype().kind();
+        if (kind != 'i' && kind != 'u')
+        {
+            throw py::type_error("limitDims must be an array_like of integers");
+        }
+        const auto arr = py::cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>(raw);
+        const std::int64_t* p = arr.data();
+        std::vector<std::vector<int>> out(m, std::vector<int>(nDim));
+        for (std::size_t i = 0; i < m; ++i)
+        {
+            const std::int64_t* src = shared ? p : p + (i * nDim); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            for (std::size_t d = 0; d < nDim; ++d)
+            {
+                const std::int64_t v = src[d]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                if (v < -1 || v > 1) { throw py::value_error("limitDims values must be -1, 0, or +1"); }
+                out[i][d] = static_cast<int>(v); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            }
+        }
+        return out;
+    }
+
+    /**
      * @brief The single bandwidth a query with measurement errors uses
      * @param bandwidth None (the Euclidean metric) or one Bandwidth
      * @param euclidean The Euclidean metric
@@ -465,33 +516,36 @@ namespace kdenbind {
      * @param leafSize As for KernelDensity::conditional()
      * @param errDims Dimensions with measurement errors (empty for none)
      * @param errCov None, or their covariances (see batchErrors())
+     * @param limitDims None, or the limits (see batchLimits())
      * @param euclidean The Euclidean metric
      * @return A ConditionalDensity for one point, or a list of M for a batch
      * @throws py::value_error if errDims is given without errCov, or
-     *   errCov or bandwidth is invalid
+     *   errCov, limitDims, or bandwidth is invalid
+     * @throws py::type_error if limitDims is not integers
      * @details
      * Calls KernelDensity's batch conditional(), which runs in
      * parallel, without the GIL.
      */
     inline auto conditional(const KDE& kde, const QueryArray& x0, const double massTol,
         const std::vector<std::size_t>& marginalDims, const py::object& bandwidth, const std::size_t leafSize,
-        const std::vector<std::size_t>& errDims, const py::object& errCov,
+        const std::vector<std::size_t>& errDims, const py::object& errCov, const py::object& limitDims,
         const kden::Bandwidth& euclidean) -> py::object
     {
         const auto [pts, single] = queryPoints(x0, kde.nDim());
         if (errCov.is_none() && !errDims.empty()) { throw py::value_error("errDims was given without errCov"); }
         const kden::Bandwidth bw = errorsBandwidth(bandwidth, euclidean);
+        const auto limits = batchLimits(limitDims, pts.size(), kde.nDim(), single);
         std::vector<Conditional> cds;
         if (!errCov.is_none())
         {
             const auto errs = batchErrors(errCov, pts.size(), errDims.size());
             const py::gil_scoped_release release;
-            cds = kde.conditional(pts, errDims, errs, marginalDims, massTol, bw, leafSize);
+            cds = kde.conditional(pts, errDims, errs, marginalDims, massTol, bw, leafSize, limits);
         }
         else
         {
             const py::gil_scoped_release release;
-            cds = kde.conditional(pts, marginalDims, massTol, bw, leafSize);
+            cds = kde.conditional(pts, marginalDims, massTol, bw, leafSize, limits);
         }
         if (single) { return py::cast(std::move(cds.front())); }
         py::list out;
@@ -508,36 +562,39 @@ namespace kdenbind {
      * @param bandwidth None or a Bandwidth
      * @param errDims Dimensions with measurement errors (empty for none)
      * @param errCov None, or their covariances (see batchErrors())
+     * @param limitDims None, or the limits (see batchLimits())
      * @param euclidean The Euclidean metric
      * @return For one point, a tuple of the points (K x nR array),
      *   their weights (K array), and their auxiliary data (K array);
      *   for a batch, a list of one such tuple per point
      * @throws py::value_error if errDims is given without errCov, or
-     *   errCov or bandwidth is invalid
+     *   errCov, limitDims, or bandwidth is invalid
+     * @throws py::type_error if limitDims is not integers
      * @details
      * Calls KernelDensity's batch conditionalSample(), which runs in
      * parallel, without the GIL.
      */
     inline auto conditionalSample(const KDE& kde, const QueryArray& x0, const double massTol,
         const std::vector<std::size_t>& marginalDims, const py::object& bandwidth,
-        const std::vector<std::size_t>& errDims, const py::object& errCov,
+        const std::vector<std::size_t>& errDims, const py::object& errCov, const py::object& limitDims,
         const kden::Bandwidth& euclidean) -> py::object
     {
         const auto query = queryPoints(x0, kde.nDim());
         const auto& pts = query.first;
         if (errCov.is_none() && !errDims.empty()) { throw py::value_error("errDims was given without errCov"); }
         const kden::Bandwidth bw = errorsBandwidth(bandwidth, euclidean);
+        const auto limits = batchLimits(limitDims, pts.size(), kde.nDim(), query.second);
         std::vector<KDE::Sample> samples;
         if (!errCov.is_none())
         {
             const auto errs = batchErrors(errCov, pts.size(), errDims.size());
             const py::gil_scoped_release release;
-            samples = kde.conditionalSample(pts, errDims, errs, marginalDims, massTol, bw);
+            samples = kde.conditionalSample(pts, errDims, errs, marginalDims, massTol, bw, limits);
         }
         else
         {
             const py::gil_scoped_release release;
-            samples = kde.conditionalSample(pts, marginalDims, massTol, bw);
+            samples = kde.conditionalSample(pts, marginalDims, massTol, bw, limits);
         }
         // A sample as (points, weights, aux); it always has at least one point
         auto toPython = [](const KDE::Sample& sample) -> py::tuple
