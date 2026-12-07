@@ -977,6 +977,72 @@ def test_marginal_dims_by_name() -> None:
         lib.conditional(phot, marginalDims=["Z"])
 
 
+def test_conditional_limits() -> None:
+    """conditional() and conditional_sample() pass limits to KDE, broadcast against x0 as given."""
+    filters = ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]
+    lib = cluster_slug(str(LIBRARY), filtersets=filters)
+    kde = lib.kdes[tuple(filters)]
+    phot = kde.dataset[[5, 50, 500], :2] + 0.03
+    padded = np.concatenate([phot, np.full((3, 4), np.nan)], axis=1)
+    lo = np.array([True, False])
+    lo_full = np.array([True, False, False, False, False, False])
+
+    def same(a: KDE, b: KDE) -> None:
+        assert a.names == b.names and np.array_equal(a.h2Inv, b.h2Inv)
+        assert a.marginal == pytest.approx(b.marginal, rel=1e-12)
+        assert np.array_equal(np.sort(a.aux), np.sort(b.aux))
+
+    # Photometry alone, a mask over the bands: the same as KDE's
+    # conditional on the padded point, with the mask padded with False
+    direct = _one(kde.conditional(padded[0], massTol=0.0, loLims=lo_full))
+    same(_one(lib.conditional(phot[0], massTol=0.0, loLims=lo)), direct)
+    same(_one(lib.conditional(padded[0], massTol=0.0, loLims=lo_full)), direct)
+    exact = _one(lib.conditional(phot[0], massTol=0.0))
+    assert direct.marginal != pytest.approx(exact.marginal)
+    up_direct = _one(kde.conditional(padded[0], massTol=0.0, upLims=lo_full))
+    same(_one(lib.conditional(phot[0], massTol=0.0, upLims=lo)), up_direct)
+
+    # A batch, with one mask shared by every point or one per point, and
+    # with errors
+    masks = np.array([[True, False], [False, True], [False, False]])
+    full_masks = np.concatenate([masks, np.zeros((3, 4), dtype=bool)], axis=1)
+    for mask, full_mask in [(lo, lo_full), (masks, full_masks)]:
+        posts = lib.conditional(phot, massTol=0.0, errors=0.1, upLims=mask)
+        want = kde.conditional(padded, massTol=0.0, errDims=[0, 1], errCov=0.01 * np.eye(2), upLims=full_mask)
+        assert isinstance(posts, list) and isinstance(want, list)
+        for post, w in zip(posts, want, strict=True):
+            same(post, w)
+
+    # conditional_sample() gives the same points as conditional()
+    samples = lib.conditional_sample(phot, massTol=0.0, loLims=masks)
+    posts = lib.conditional(phot, massTol=0.0, loLims=masks)
+    assert isinstance(samples, list) and isinstance(posts, list)
+    for (pts, _, rows), post in zip(samples, posts, strict=True):
+        assert pts.shape == post.dataset.shape and np.array_equal(np.sort(rows), np.sort(post.aux))
+
+    # Lower limits (in magnitudes) brighter than every cluster in the
+    # library: every cluster satisfies them, so the posterior is the
+    # prior, the library weighted as the estimate is
+    bright = kde.dataset[:, :2].min(axis=0) - 1.0
+    single = lib.conditional_sample(bright, massTol=0.0, loLims=True)
+    assert isinstance(single, tuple)
+    pts, wts, rows = single
+    order = np.argsort(rows)
+    assert np.array_equal(rows[order], np.sort(kde.aux))
+    assert np.allclose(wts[order] / wts.sum(), kde.w[np.argsort(kde.aux)] / kde.w.sum(), rtol=1e-12)
+
+    # Errors: non-boolean masks, masks that do not fit x0 as given, and
+    # entries marked as both
+    with pytest.raises(TypeError, match="loLims must be a boolean array"):
+        lib.conditional(phot[0], loLims=np.array([1, 0]))
+    with pytest.raises(ValueError, match="upLims has shape"):
+        lib.conditional(phot[0], upLims=lo_full)
+    with pytest.raises(ValueError, match="loLims has shape"):
+        lib.conditional_sample(phot, loLims=masks[:2])
+    with pytest.raises(ValueError, match="both a lower and an upper limit"):
+        lib.conditional(phot, loLims=lo, upLims=masks)
+
+
 def test_asymmetric_cov_rejected() -> None:
     """Every method rejects an asymmetric cov, including neighbors() with norm "errors"."""
     filters = ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]
