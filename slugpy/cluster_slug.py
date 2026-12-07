@@ -1310,7 +1310,8 @@ class cluster_slug(slug_reader):
             magnitudes, a non-detection. A library cluster on the allowed
             side of a limit counts as matching it exactly in that
             dimension, while one on the other side is as far as from an
-            exact value; this holds for every norm.
+            exact value; this holds for every norm. Every point must
+            have at least one exact value (not NaN and not a limit).
         upLims : bool array_like, broadcastable to the shape of x0, optional
             As loLims, for upper limits; no entry may be marked in both.
 
@@ -1319,9 +1320,12 @@ class cluster_slug(slug_reader):
         dist : numpy.ndarray of float or astropy.units.Quantity, shape (k,) or (M, k)
             The distances to the neighbors, nearest first, per dimension:
             the distance in the metric divided by sqrt(n), with n the
-            number of dimensions the point specifies (not NaN), so that
-            results for filter sets with different numbers of bands are
-            comparable. k is the largest number of neighbors found for
+            number of exact values the point specifies (not NaN and not
+            limits), so that results for filter sets with different
+            numbers of bands are comparable. Limits are left out of n
+            because a library cluster that satisfies a limit adds
+            nothing to the distance; counting them would lower the
+            distance per dimension for every point with limits. k is the largest number of neighbors found for
             any point; a point for which fewer were requested (or exist)
             is padded with NaN. Dimensionless for norm "bandwidth" or
             "errors". For "Euclidean", a Quantity in mag or dex if every
@@ -1343,7 +1347,8 @@ class cluster_slug(slug_reader):
             if norm is not one of the values above; if norm is "errors"
             and neither errors nor cov is given, the error covariance is
             not positive definite, or a point specifies an inference
-            quantity; or as for conditional().
+            quantity; if a point has no exact value (every value it
+            specifies is a limit); or as for conditional().
 
         Notes
         -----
@@ -1359,6 +1364,16 @@ class cluster_slug(slug_reader):
         metric = _check_norm(norm)
         lo = self._full_limits(loLims, "loLims", x0, points)
         up = self._full_limits(upLims, "upLims", x0, points)
+        # Distance per exact value the point specifies (limits excluded)
+        exact = ~np.isnan(points)
+        for mask in (lo, up):
+            if mask is not None:
+                exact &= ~mask
+        n_exact = np.sum(exact, axis=-1, keepdims=points.ndim > 1)
+        if np.any(n_exact == 0):
+            bad = int(np.argmax(np.ravel(n_exact) == 0))
+            raise ValueError(f"point {bad} of x0 has no exact value (every value it specifies is "
+                             "a limit); neighbors() needs at least one")
         if metric == "errors":
             idx, dist2 = kde.neighbors(points, counts, bandwidth=self._error_metric(
                 filters, kde, points, self._phot_cov(filters, errors, cov)), loLims=lo, upLims=up)
@@ -1376,9 +1391,7 @@ class cluster_slug(slug_reader):
                 idx, dist2 = kde.neighbors(points, counts, bandwidth=base if bandwidth is None else bandwidth,
                                            loLims=lo, upLims=up)
         rows = np.where(idx >= 0, kde.aux[np.maximum(idx, 0)], -1)
-        # Distance per dimension the point specifies
-        n_specified = np.sum(~np.isnan(points), axis=-1, keepdims=points.ndim > 1)
-        dist = np.sqrt(dist2 / n_specified)
+        dist = np.sqrt(dist2 / n_exact)
         if metric == "euclidean":
             unit = self._distance_unit(kde, points)
             if unit is not None:

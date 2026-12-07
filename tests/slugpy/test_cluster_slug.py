@@ -930,13 +930,16 @@ def test_neighbors() -> None:
 
 
 def test_neighbors_limits() -> None:
-    """neighbors() takes loLims/upLims as conditional() does, measuring distances to clamped library clusters."""
+    """neighbors() takes loLims/upLims as conditional() does, measuring distances to clamped library clusters.
+
+    Distances are per exact value, so limits are left out of the count
+    they are divided by.
+    """
     filters = ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]
     lib = cluster_slug(str(LIBRARY), filtersets=filters)
     kde = lib.kdes[tuple(filters)]
     phot = kde.dataset[[3, 40, 700], :2] + np.array([0.02, -0.03])
     m_phot = np.linalg.inv(np.linalg.inv(kde.h2Inv)[:2, :2])
-    root2 = np.sqrt(2.0)
     # A non-detection in F555W (a lower limit on the magnitude) for the
     # first two clusters, an upper limit in F814W for the third
     lo = np.array([[True, False], [True, False], [False, False]])
@@ -948,7 +951,8 @@ def test_neighbors_limits() -> None:
         c[:, up[i]] = np.maximum(c[:, up[i]], phot[i, up[i]])
         return c
 
-    # Every norm measures the distance to the clamped clusters
+    # Every norm measures the distance to the clamped clusters; each
+    # point has one exact value, so the distance is not divided down
     errors = np.array([[0.1, 0.2], [0.3, 0.1], [0.05, 0.05]])
     dist_b, rows_b = lib.neighbors(phot, 4, loLims=lo, upLims=up)
     dist_err, rows_err = lib.neighbors(phot, 4, errors=errors, loLims=lo, upLims=up)
@@ -961,7 +965,7 @@ def test_neighbors_limits() -> None:
         for dist, rows, m in [(dist_b, rows_b, m_phot), (dist_err, rows_err, m_conv),
                               (dist_x, rows_x, np.diag(errors[i] ** -2.0)), (dist_e_mag, rows_e, np.eye(2))]:
             want_d, want_i = _brute_neighbors(clamped(i), phot[i], m, 4)
-            assert np.allclose(np.asarray(dist)[i], want_d / root2, rtol=1e-10)
+            assert np.allclose(np.asarray(dist)[i], want_d, rtol=1e-10)
             assert np.array_equal(rows[i], kde.aux[want_i])
     # Limits make a difference here
     assert not np.allclose(dist_b[0], np.asarray(lib.neighbors(phot, 4)[0])[0])
@@ -978,11 +982,16 @@ def test_neighbors_limits() -> None:
     alone_d, alone_rows = lib.neighbors(phot[2], 4, loLims=np.array([True, False]))
     assert np.array_equal(np.asarray(shared_d)[2], alone_d) and np.array_equal(shared_rows[2], alone_rows)
 
-    # Lower limits brighter than every library cluster: every cluster
-    # matches them, so the nearest are at distance zero
-    bright = kde.dataset[:, :2].min(axis=0) - 1.0
-    dist_z, _ = lib.neighbors(bright, 10, loLims=True)
-    assert np.array_equal(np.asarray(dist_z), np.zeros(10))
+    # A lower limit brighter than every library cluster: every cluster
+    # matches it (every cluster clamps onto the limit), and the distance
+    # is divided only by the one exact band
+    bright = np.array([kde.dataset[:, 0].min() - 1.0, phot[0, 1]])
+    dist_z, rows_z = lib.neighbors(bright, 10, loLims=[True, False])
+    on_limit = kde.dataset[:, :2].copy()
+    on_limit[:, 0] = bright[0]
+    want_d, want_i = _brute_neighbors(on_limit, bright, m_phot, 10)
+    assert np.allclose(np.asarray(dist_z), want_d, rtol=1e-10)
+    assert np.array_equal(rows_z, kde.aux[want_i])
 
     # norm keeps its positional slot, ahead of the limits
     dist_p, rows_p = lib.neighbors(phot, 4, None, None, None, "Euclidean", lo, up)
@@ -997,6 +1006,14 @@ def test_neighbors_limits() -> None:
         lib.neighbors(phot, 3, loLims=lo, upLims=lo)
     with pytest.raises(TypeError, match="upLims must be a boolean array"):
         lib.neighbors(phot, 3, upLims=[0, 1])
+
+    # A point with limits alone (or limits and NaN) has no exact value
+    with pytest.raises(ValueError, match="point 0 of x0 has no exact value"):
+        lib.neighbors(phot[0], 3, loLims=True)
+    with pytest.raises(ValueError, match="point 0 of x0 has no exact value"):
+        lib.neighbors(np.array([np.nan, phot[0, 1]]), 3, upLims=[False, True])
+    with pytest.raises(ValueError, match="point 1 of x0 has no exact value"):
+        lib.neighbors(phot, 3, loLims=lo, upLims=np.array([[False, False], [False, True], [False, False]]))
 
 
 def test_neighbors_distance_units() -> None:
