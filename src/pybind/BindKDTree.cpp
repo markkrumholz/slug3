@@ -210,6 +210,14 @@ errCov : array_like of float, shape (nErr, nErr) or (M, nErr, nErr), optional
     point. Each point's metric M is replaced by (M^-1 + 2 C)^-1, its
     convolution with its errors (see Bandwidth.convolveCov()), in
     which differences the errors could explain count for less.
+limitDims : array_like of int, shape (nDim,) or (M, nDim), optional
+    Which coordinates of x are limits rather than exact values
+    (default None: none are). One element per dimension, each -1, 0,
+    or +1: 0 takes x's value as exact, as without limitDims; -1 makes
+    it a lower limit, and +1 an upper limit. Shape (nDim,) applies to
+    every point; (M, nDim), only for M points, gives each point its
+    own. Elements for dimensions that are NaN in x have no effect. See
+    Notes.
 
 Returns
 -------
@@ -219,18 +227,32 @@ idx : numpy.ndarray of int64, shape (k,) or (M, k)
     N) for each); aux[idx] gives their auxiliary data. A point for
     which fewer were found is padded with -1.
 dist2 : numpy.ndarray of float, shape (k,) or (M, k)
-    Their squared distances in the metric, padded with NaN.
+    Their squared distances in the metric (with limits, to the clamped
+    points; see Notes), padded with NaN.
 
 Raises
 ------
 ValueError
     If x or a bandwidth has the wrong number of dimensions, or a
     bandwidth was reduced for a different pattern of NaNs; if nNeighbor
-    is negative or a sequence of the wrong length; or if errDims or
-    errCov is invalid (as for KernelDensity.pdf()).
+    is negative or a sequence of the wrong length; if errDims or
+    errCov is invalid (as for KernelDensity.pdf()); or if limitDims has
+    the wrong shape or a value other than -1, 0, or +1, or makes an
+    infinite value of x a limit.
+TypeError
+    If limitDims is not None or an array_like of integers.
 
 Notes
 -----
+A limit replaces each point's coordinate p in that dimension by
+min(p, x) for a lower limit, or max(p, x) for an upper limit, before
+measuring its distance from x: a point on the allowed side of the
+limit is as near as if it matched x's value exactly, while one on the
+other side is as far as it would be from an exact value. This is the
+same clamping as KernelDensity.conditional()'s. With errCov, the
+metric is convolved with the errors first, and the clamped points
+measured in it.
+
 An exact search; a batch runs in parallel, one point per thread at a
 time, without the GIL.)doc";
 

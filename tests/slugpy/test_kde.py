@@ -327,6 +327,53 @@ def test_neighbors() -> None:
     assert idx_r.shape == (2, 3) and np.all(idx_r[0, 1:] == -1) and np.all(np.isnan(dist2_r[0, 1:]))
 
 
+def test_neighbors_limits() -> None:
+    """neighbors() with loLims/upLims passes them on as limitDims, measuring distances to clamped points."""
+    x, w = make_points(800, 3, 43)
+    m = np.diag([4.0, 1.0, 9.0])
+    kde = KDE(x, h2Inv=m, w=w, names=["mass", "age", "Z"])
+    q = np.array([[0.1, -0.2, 0.3], [1.0, 0.5, -0.5], [-0.4, np.nan, 0.2]])
+    lo = np.array([[True, False, False], [False, False, True], [False, False, False]])
+    up = np.array([[False, False, True], [True, False, False], [True, False, False]])
+
+    # Matches brute force on clamped points, for each point of a batch
+    idx, dist2 = kde.neighbors(q, 6, loLims=lo, upLims=up)
+    for i in range(3):
+        spec = ~np.isnan(q[i])
+        c = kde.dataset.copy()
+        c[:, lo[i]] = np.minimum(c[:, lo[i]], q[i, lo[i]])
+        c[:, up[i]] = np.maximum(c[:, up[i]], q[i, up[i]])
+        d = c[:, spec] - q[i, spec]
+        r2 = np.einsum("ij,jk,ik->i", d, m[np.ix_(spec, spec)], d)
+        assert np.allclose(dist2[i], np.sort(r2)[:6], rtol=1e-12)
+        assert np.allclose(r2[idx[i]], dist2[i], rtol=1e-12)
+
+    # The same as the compiled call with limitDims; a mask of shape
+    # (nDim,) applies to every point
+    _, via_dims = kde.kernel_density.neighbors(q, 6, Bandwidth(m), limitDims=up.astype(int) - lo.astype(int))
+    assert np.array_equal(dist2, via_dims)
+    shared = kde.neighbors(q[:2], 4, upLims=[False, True, False])
+    for i in range(2):
+        alone = kde.neighbors(q[i], 4, upLims=np.array([False, True, False]))
+        assert all(np.array_equal(a[i], b) for a, b in zip(shared, alone, strict=True))
+    # No limits, or none marked, is the same as before
+    plain = kde.neighbors(q, 6)
+    none = kde.neighbors(q, 6, loLims=np.zeros(3, dtype=bool))
+    assert all(np.array_equal(a, b) for a, b in zip(plain, none, strict=True))
+
+    # Bad masks
+    with pytest.raises(ValueError, match="marked as both"):
+        kde.neighbors(q[0], 3, loLims=lo[0], upLims=lo[0])
+    with pytest.raises(ValueError, match=r"entry \(2, 1\) is marked as a limit but is not finite"):
+        kde.neighbors(q, 3, loLims=[False, True, False])
+    with pytest.raises(ValueError, match="upLims has shape"):
+        kde.neighbors(q, 3, upLims=lo[:2])
+    with pytest.raises(TypeError, match="loLims must be a boolean array"):
+        kde.neighbors(q, 3, loLims=[1, 0, 0])
+    with pytest.raises(ValueError, match=r"entry \(2,\) is marked as a limit but is not finite"):
+        kde.neighbors(np.array([0.1, 0.2, -np.inf]), 3, loLims=[False, False, True])
+
+
 def test_percentile() -> None:
     """percentile() takes a dimension's index or name, and meets its tolerance in probability."""
     from scipy.special import erfc  # pyright: ignore[reportMissingTypeStubs]
@@ -600,10 +647,12 @@ def test_conditional_limits_errors() -> None:
     for method in [kde.conditional, kde.conditional_sample]:
         with pytest.raises(ValueError, match=r"entry \(0,\) is marked as both"):
             method(x0, loLims=lo, upLims=lo)
-        with pytest.raises(ValueError, match=r"entry \(1,\) is marked as a limit but is NaN"):
+        with pytest.raises(ValueError, match=r"entry \(1,\) is marked as a limit but is not finite"):
             method(x0, upLims=[False, True, False, False])
-        with pytest.raises(ValueError, match=r"entry \(2, 0\) is marked as a limit but is NaN"):
+        with pytest.raises(ValueError, match=r"entry \(2, 0\) is marked as a limit but is not finite"):
             method(xb, loLims=lo)  # broadcast to a row with NaN there
+        with pytest.raises(ValueError, match=r"entry \(0,\) is marked as a limit but is not finite"):
+            method(np.array([np.inf, np.nan, 0.9, np.nan]), upLims=lo)
         with pytest.raises(ValueError, match="loLims has shape"):
             method(x0, loLims=lo[:3])
         with pytest.raises(ValueError, match="upLims has shape"):

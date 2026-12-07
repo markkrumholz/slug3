@@ -544,15 +544,24 @@ namespace kden {
          *   pattern (see Bandwidth::reduce()), it is reduced here, at
          *   O(nDim^3) cost; for many searches with the same metric and
          *   pattern, reduce once and pass the result.
+         * @param limitDims Either empty (the default: every element of x
+         *   is an exact value), or one element per dimension, each -1,
+         *   0, or +1: 0 takes x's value in that dimension as exact, while
+         *   -1 makes it a lower limit and +1 an upper limit; see
+         *   details. Elements for dimensions that are NaN in x have no
+         *   effect.
          * @return The min(nNeighbor, number of points) points nearest
          *   to x, in order of increasing distance, each as the index of
          *   the point in data() and its squared distance from x (as
          *   computed by Bandwidth::dist2(), with the reduced bandwidth
-         *   if x has NaN elements). Use data().position() and aux()
-         *   (and any accessors Data adds) to get at the point itself.
+         *   if x has NaN elements, to the point clamped for any limits).
+         *   Use data().position() and aux() (and any accessors Data
+         *   adds) to get at the point itself.
          * @throws std::invalid_argument if x or bandwidth is not for
-         *   nDim dimensions, or bandwidth has been reduced for a
-         *   different pattern of NaNs than x's
+         *   nDim dimensions, bandwidth has been reduced for a different
+         *   pattern of NaNs than x's, or limitDims is neither empty nor
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x a limit
          * @throws std::domain_error if reducing bandwidth fails (see
          *   Bandwidth::reduce())
          * @details
@@ -565,10 +574,22 @@ namespace kden {
          * k'th nearest neighbor. Thread-safe: neither the tree nor the
          * bandwidth is modified, so different threads may search at
          * once, sharing a bandwidth or each with its own.
+         *
+         * A limit replaces each point's coordinate p in that dimension
+         * by min(p, x) for a lower limit, or max(p, x) for an upper
+         * limit (see clampToLimit()), before measuring its distance
+         * from x: a point on the allowed side of the limit is as near
+         * as if it matched x's value exactly, while one on the other
+         * side is as far as it would be from an exact value. This is
+         * the same clamping as KernelDensity::conditional()'s. Each
+         * node's bounding box is clamped the same way, which gives
+         * exactly the box around its clamped points, so the search
+         * stays exact.
          */
         [[nodiscard]] auto neighbors(const std::vector<double>& x,
             const std::size_t nNeighbor,
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<int>& limitDims = {}) const
             -> std::vector<Neighbor>
         {
             if (x.size() != nDim_ || bandwidth.nDim() != nDim_)
@@ -576,27 +597,31 @@ namespace kden {
                 throw std::invalid_argument("KDTree::neighbors: x and bandwidth must be "
                     "for nDim dimensions");
             }
-            if (bandwidth.matches(x)) { return search(x, nNeighbor, bandwidth); }
+            const auto [limits, hasLimits] = searchLimits(limitDims, x);
+            if (bandwidth.matches(x)) { return search(x, nNeighbor, bandwidth, limits, hasLimits); }
             if (bandwidth.isReduced())
             {
                 throw std::invalid_argument("KDTree::neighbors: bandwidth was reduced for "
                     "a different pattern of NaNs than x's");
             }
-            return search(x, nNeighbor, bandwidth.reduce(Bandwidth::nanPattern(x)));
+            return search(x, nNeighbor, bandwidth.reduce(Bandwidth::nanPattern(x)), limits, hasLimits);
         }
 
         /**
          * @brief Find the nearest neighbors of a point, in the Euclidean metric
          * @param x As for the other overload
          * @param nNeighbor As for the other overload
+         * @param limitDims As for the other overload
          * @return As for the other overload
-         * @throws std::invalid_argument if x does not have nDim elements
+         * @throws std::invalid_argument if x does not have nDim elements,
+         *   or limitDims is invalid (as for the other overload)
          */
         [[nodiscard]] auto neighbors(const std::vector<double>& x,
-            const std::size_t nNeighbor) const
+            const std::size_t nNeighbor,
+            const std::vector<int>& limitDims = {}) const
             -> std::vector<Neighbor>
         {
-            return neighbors(x, nNeighbor, euclidean_);
+            return neighbors(x, nNeighbor, euclidean_, limitDims);
         }
 
         /**
@@ -604,10 +629,13 @@ namespace kden {
          * @param x Positions to search around, one per search
          * @param nNeighbor Number of neighbors to find, one per search
          * @param bandwidth Metric to use, one per search
+         * @param limitDims Either empty (the default: no limits), or one
+         *   element per search, each as for the single-point version
          * @return One result per search, each exactly as returned by the
          *   single-point version for the corresponding arguments
          * @throws std::invalid_argument if x, nNeighbor, and bandwidth do
-         *   not all have the same number of elements; otherwise, any
+         *   not all have the same number of elements, or limitDims is
+         *   neither empty nor one element per search; otherwise, any
          *   exception the single-point version throws for any one of
          *   the searches (the first one caught, if several do)
          * @details
@@ -617,7 +645,8 @@ namespace kden {
          */
         [[nodiscard]] auto neighbors(const std::vector<std::vector<double>>& x,
             const std::vector<std::size_t>& nNeighbor,
-            const std::vector<Bandwidth>& bandwidth) const
+            const std::vector<Bandwidth>& bandwidth,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<std::vector<Neighbor>>
         {
             if (bandwidth.size() != x.size())
@@ -625,10 +654,11 @@ namespace kden {
                 throw std::invalid_argument("KDTree::neighbors: x, nNeighbor, and bandwidth "
                     "must all have the same number of elements");
             }
-            return batchNeighbors(x, nNeighbor, [this, &bandwidth](const std::vector<double>& xi,
+            checkLimitCount(limitDims, x.size(), "KDTree::neighbors");
+            return batchNeighbors(x, nNeighbor, [this, &bandwidth, &limitDims](const std::vector<double>& xi,
                 const std::size_t ki, const std::size_t i) -> std::vector<Neighbor>
             {
-                return neighbors(xi, ki, bandwidth[i]); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                return neighbors(xi, ki, bandwidth[i], limitsFor(limitDims, i)); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             });
         }
 
@@ -637,6 +667,8 @@ namespace kden {
          * @param x Positions to search around, one per search
          * @param nNeighbor Number of neighbors to find, one per search
          * @param bandwidth The metric, shared by every search
+         * @param limitDims As for the version taking one bandwidth per
+         *   search
          * @return One result per search, each exactly as returned by the
          *   single-point version
          * @throws As for the version taking one bandwidth per search
@@ -647,15 +679,17 @@ namespace kden {
          */
         [[nodiscard]] auto neighbors(const std::vector<std::vector<double>>& x,
             const std::vector<std::size_t>& nNeighbor,
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<std::vector<Neighbor>>
         {
+            checkLimitCount(limitDims, x.size(), "KDTree::neighbors");
             // Reduce once up front if every point needs the same reduction
             const Bandwidth bw = sharedReduction(x, bandwidth);
-            return batchNeighbors(x, nNeighbor, [this, &bw](const std::vector<double>& xi,
-                const std::size_t ki, const std::size_t) -> std::vector<Neighbor>
+            return batchNeighbors(x, nNeighbor, [this, &bw, &limitDims](const std::vector<double>& xi,
+                const std::size_t ki, const std::size_t i) -> std::vector<Neighbor>
             {
-                return neighbors(xi, ki, bw);
+                return neighbors(xi, ki, bw, limitsFor(limitDims, i));
             });
         }
 
@@ -663,14 +697,16 @@ namespace kden {
          * @brief Find the nearest neighbors of each of several points, in parallel, in the Euclidean metric
          * @param x Positions to search around, one per search
          * @param nNeighbor Number of neighbors to find, one per search
+         * @param limitDims As for the shared-bandwidth version
          * @return One result per search
          * @throws As for the shared-bandwidth version
          */
         [[nodiscard]] auto neighbors(const std::vector<std::vector<double>>& x,
-            const std::vector<std::size_t>& nNeighbor) const
+            const std::vector<std::size_t>& nNeighbor,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<std::vector<Neighbor>>
         {
-            return neighbors(x, nNeighbor, euclidean_);
+            return neighbors(x, nNeighbor, euclidean_, limitDims);
         }
 
         /**
@@ -683,6 +719,9 @@ namespace kden {
          *   the dimensions errDims (in that order): one per point, each
          *   errDims.size() square, symmetric, and positive semi-definite
          * @param bandwidth The metric, shared by every search
+         * @param limitDims As for the version taking one bandwidth per
+         *   search; a limit applies after the convolution, to the points
+         *   measured in the convolved metric
          * @return One result per search: the neighbors of x[i] in the
          *   metric bandwidth convolved with its errors (see
          *   Bandwidth::convolveCov()), (M^-1 + 2 C_i)^-1, in which a
@@ -690,8 +729,9 @@ namespace kden {
          * @throws std::invalid_argument if errCov does not have one
          *   matrix per point, or one has the wrong size, or errDims has
          *   a dimension not below nDim, a repeated one, or one that is
-         *   NaN in a point; otherwise, as for the shared-bandwidth
-         *   version, and as for Bandwidth::convolveCov()
+         *   NaN in a point, or limitDims is neither empty nor one element
+         *   per point; otherwise, as for the shared-bandwidth version,
+         *   and as for Bandwidth::convolveCov()
          * @details
          * Each point's metric is convolved with its own errors in the
          * thread that searches around it. If every point has the same
@@ -702,15 +742,18 @@ namespace kden {
             const std::vector<std::size_t>& nNeighbor,
             const std::vector<std::size_t>& errDims,
             const std::vector<Eigen::MatrixXd>& errCov, // NOLINT(misc-include-cleaner) -- Eigen::MatrixXd is provided by <Eigen/Dense> (included above); clang-tidy's IWYU mapping doesn't know that
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<std::vector<Neighbor>>
         {
             checkErrors(x, errDims, errCov, {}, "KDTree::neighbors");
+            checkLimitCount(limitDims, x.size(), "KDTree::neighbors");
             const Bandwidth bw = sharedReduction(x, bandwidth);
-            return batchNeighbors(x, nNeighbor, [this, &bw, &errDims, &errCov](const std::vector<double>& xi,
+            return batchNeighbors(x, nNeighbor, [this, &bw, &errDims, &errCov, &limitDims](const std::vector<double>& xi,
                 const std::size_t ki, const std::size_t i) -> std::vector<Neighbor>
             {
-                return neighbors(xi, ki, bw.convolveCov(embedErrors(errDims, errCov[i]))); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                return neighbors(xi, ki, bw.convolveCov(embedErrors(errDims, errCov[i])), // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    limitsFor(limitDims, i));
             });
         }
 
@@ -811,6 +854,145 @@ namespace kden {
         }
 
         /**
+         * @brief A coordinate, clamped for a limit on it
+         * @param x The coordinate
+         * @param x0 The limit
+         * @param limit -1 if x0 is a lower limit, +1 if an upper limit,
+         *   0 if neither
+         * @return min(x, x0) for a lower limit, max(x, x0) for an upper
+         *   limit, x otherwise: the coordinate that puts a point on the
+         *   allowed side of a limit exactly on it (see
+         *   KernelDensity::conditional() and neighbors())
+         */
+        [[nodiscard]] static auto clampToLimit(const double x, const double x0, const int limit) -> double
+        {
+            if (limit < 0) { return std::min(x, x0); }
+            if (limit > 0) { return std::max(x, x0); }
+            return x;
+        }
+
+        /**
+         * @brief A point (or a box corner), clamped for limits
+         * @param x The point
+         * @param x0 The values limits apply to (as for clampToLimit())
+         * @param limits Each dimension's limit, as for clampToLimit()
+         * @param hasLimits Whether any element of limits is nonzero
+         * @param out Scratch space for the clamped point, nDim elements
+         *   (unused, and may be empty, if hasLimits is false)
+         * @return x itself if hasLimits is false; otherwise out, holding
+         *   x clamped dimension by dimension
+         */
+        [[nodiscard]] static auto clampPoint(const std::span<const double> x, const std::vector<double>& x0,
+            const std::vector<int>& limits, const bool hasLimits, std::vector<double>& out) -> std::span<const double>
+        {
+            if (!hasLimits) { return x; }
+            for (std::size_t d = 0; d < out.size(); ++d)
+            {
+                out[d] = clampToLimit(x[d], x0[d], limits[d]); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            }
+            return out;
+        }
+
+        /**
+         * @brief Check that a batch has no limits, or limits for every point
+         * @param limitDims The limits, as for the batch neighbors() or
+         *   KernelDensity::conditional()
+         * @param nPoints The number of points
+         * @param who The caller, for the error message
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   one element per point
+         */
+        static void checkLimitCount(const std::vector<std::vector<int>>& limitDims,
+            const std::size_t nPoints, const std::string& who)
+        {
+            if (!limitDims.empty() && limitDims.size() != nPoints)
+            {
+                throw std::invalid_argument(who + ": limitDims must be empty or have one element "
+                    "per point");
+            }
+        }
+
+        /**
+         * @brief One point's limits, from a batch's
+         * @param limitDims The limits, as for the batch neighbors() or
+         *   KernelDensity::conditional(); checked by checkLimitCount()
+         * @param i The point
+         * @return limitDims[i], or an empty vector (no limits) if
+         *   limitDims is empty
+         */
+        [[nodiscard]] static auto limitsFor(const std::vector<std::vector<int>>& limitDims,
+            const std::size_t i) -> const std::vector<int>&
+        {
+            static const std::vector<int> none;
+            return limitDims.empty() ? none : limitDims[i]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+        }
+
+        /**
+         * @brief Check that a point's limits are well formed
+         * @param limitDims Either empty (no limits) or one element per
+         *   dimension, each -1 (lower limit), 0 (none), or +1 (upper limit)
+         * @param nDim The number of dimensions
+         * @param who The caller, for the error message
+         * @throws std::invalid_argument if limitDims is neither empty nor
+         *   nDim elements each -1, 0, or +1
+         */
+        static void checkLimitValues(const std::vector<int>& limitDims, const std::size_t nDim,
+            const std::string& who)
+        {
+            if (limitDims.empty()) { return; }
+            if (limitDims.size() != nDim ||
+                !std::ranges::all_of(limitDims, [](const int l) -> bool { return l >= -1 && l <= 1; }))
+            {
+                throw std::invalid_argument(who + ": limitDims must be empty or have nDim elements, "
+                    "each -1, 0, or +1");
+            }
+        }
+
+        /**
+         * @brief Check that a value made a limit is finite
+         * @param x0 The value
+         * @param limit Its limit: -1, 0, or +1
+         * @param who The caller, for the error message
+         * @throws std::invalid_argument if limit is nonzero and x0 is
+         *   infinite (or NaN): clamping a point to an infinite limit
+         *   would give it an undefined (NaN) offset from x0
+         */
+        static void checkLimitFinite(const double x0, const int limit, const std::string& who)
+        {
+            if (limit != 0 && !std::isfinite(x0))
+            {
+                throw std::invalid_argument(who + ": a value marked as a limit must be finite");
+            }
+        }
+
+        /**
+         * @brief A neighbor search's limits, checked and restricted to the dimensions it specifies
+         * @param limitDims As for neighbors()
+         * @param x The search point, with nDim elements
+         * @return One element per dimension: limitDims's for a dimension
+         *   x specifies (not NaN), zero for any other (or for every one,
+         *   if limitDims is empty); and whether any is nonzero
+         * @throws std::invalid_argument as for checkLimitValues(), or if
+         *   a value of x limitDims makes a limit is infinite
+         */
+        [[nodiscard]] auto searchLimits(const std::vector<int>& limitDims,
+            const std::vector<double>& x) const -> std::pair<std::vector<int>, bool>
+        {
+            checkLimitValues(limitDims, nDim_, "KDTree::neighbors");
+            std::vector<int> limits(nDim_, 0);
+            bool any = false;
+            if (limitDims.empty()) { return {std::move(limits), any}; }
+            for (std::size_t d = 0; d < nDim_; ++d)
+            {
+                if (std::isnan(x[d])) { continue; } // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                limits[d] = limitDims[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                checkLimitFinite(x[d], limits[d], "KDTree::neighbors"); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                any = any || limits[d] != 0; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+            }
+            return {std::move(limits), any};
+        }
+
+        /**
          * @brief A covariance matrix over some dimensions, embedded in all nDim
          * @param errDims The dimensions it covers
          * @param cov The matrix, errDims.size() square
@@ -838,17 +1020,24 @@ namespace kden {
          * @param x The search point; must match bandwidth (see Bandwidth::matches())
          * @param nNeighbor Number of neighbors to find
          * @param bandwidth The metric
+         * @param limits Each dimension's limit (see searchLimits()): -1
+         *   or +1 if x's value in it is a lower or upper limit, 0
+         *   otherwise
+         * @param hasLimits Whether any element of limits is nonzero
          * @return As for neighbors()
          * @details
          * Depth-first, nearer child first, with an explicit stack of
          * (node, lower bound) pairs: a node popped whose bound now
          * exceeds the current k'th distance is skipped. Candidates are
          * kept as (squared distance, point index) pairs, sorted by
-         * distance.
+         * distance. With limits, each point, and each node's bounding
+         * box, is clamped first (see clampPoint()).
          */
         [[nodiscard]] auto search(const std::vector<double>& x,
             const std::size_t nNeighbor,
-            const Bandwidth& bandwidth) const
+            const Bandwidth& bandwidth,
+            const std::vector<int>& limits,
+            const bool hasLimits) const
             -> std::vector<Neighbor>
         {
             const auto& pts = data_.get();
@@ -857,6 +1046,17 @@ namespace kden {
 
             const auto bound = bandwidth.boxBounder(x);
             std::vector<double> scratch;
+
+            // Scratch for clamped points and boxes, used only with limits
+            const std::size_t nScratch = hasLimits ? nDim_ : 0;
+            std::vector<double> clamped(nScratch);
+            std::vector<double> clampedLo(nScratch);
+            std::vector<double> clampedHi(nScratch);
+            auto lowerBound = [&](const std::size_t idx) -> double
+            {
+                return bound.lower(clampPoint(nodeLo(idx), x, limits, hasLimits, clampedLo),
+                    clampPoint(nodeHi(idx), x, limits, hasLimits, clampedHi));
+            };
             std::vector<std::pair<double, std::size_t>> best;
             best.reserve(k + 1);
             auto kth = [&best, k]() -> double
@@ -867,7 +1067,7 @@ namespace kden {
             std::vector<std::pair<std::size_t, double>> stack;
             stack.reserve((2 * nLevels_) + 2);
             const auto& root = nodes_[rootNode];
-            stack.emplace_back(rootNode, bound.lower(nodeLo(rootNode), nodeHi(rootNode)));
+            stack.emplace_back(rootNode, lowerBound(rootNode));
             while (!stack.empty())
             {
                 const auto [idx, nodeBound] = stack.back();
@@ -881,7 +1081,8 @@ namespace kden {
                 {
                     for (std::size_t i = node.start_; i < node.start_ + node.count_; ++i)
                     {
-                        const double r2 = bandwidth.dist2(x, pts.position(i), scratch);
+                        const double r2 = bandwidth.dist2(x, clampPoint(pts.position(i), x, limits, hasLimits, clamped),
+                            scratch);
                         if (r2 > kth()) { continue; }
                         const auto pos = std::lower_bound(best.begin(), best.end(), r2,
                             [](const std::pair<double, std::size_t>& entry, const double value) -> bool { return entry.first < value; });
@@ -893,8 +1094,8 @@ namespace kden {
 
                 // An interior node: push both children, nearer one last
                 // so that it is searched first
-                const double lBound = bound.lower(nodeLo(node.lchild_), nodeHi(node.lchild_));
-                const double rBound = bound.lower(nodeLo(node.rchild_), nodeHi(node.rchild_));
+                const double lBound = lowerBound(node.lchild_);
+                const double rBound = lowerBound(node.rchild_);
                 if (lBound <= rBound)
                 {
                     stack.emplace_back(node.rchild_, rBound);

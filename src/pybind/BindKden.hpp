@@ -301,7 +301,7 @@ namespace kdenbind {
     }
 
     /**
-     * @brief Interpret the limitDims argument of conditional() and conditionalSample()
+     * @brief Interpret the limitDims argument of conditional(), conditionalSample(), and neighbors()
      * @param limitDims None, or an array_like of integers: shape (nDim,),
      *   shared by every point, or (M, nDim), one row per point (only
      *   for a batch)
@@ -426,12 +426,14 @@ namespace kdenbind {
      *   batch) a sequence of one per point
      * @param errDims Dimensions with measurement errors (empty for none)
      * @param errCov None, or their covariances (see batchErrors())
+     * @param limitDims None, or the limits (see batchLimits())
      * @param euclidean The Euclidean metric
      * @return (idx, dist2): arrays of shape (k,) for one point, or
      *   (M, k) for a batch, with k the most neighbors any search found;
      *   searches that found fewer are padded with idx -1 and dist2 NaN
-     * @throws py::value_error if nNeighbor, errDims, errCov, or
-     *   bandwidth is invalid
+     * @throws py::value_error if nNeighbor, errDims, errCov, limitDims,
+     *   or bandwidth is invalid
+     * @throws py::type_error if limitDims is not integers
      * @details
      * Calls the tree's batch neighbors(), which runs in parallel,
      * without the GIL.
@@ -439,24 +441,25 @@ namespace kdenbind {
     template <typename TreeT>
     inline auto neighbors(const TreeT& tree, const QueryArray& x, const py::object& nNeighbor,
         const py::object& bandwidth, const std::vector<std::size_t>& errDims, const py::object& errCov,
-        const kden::Bandwidth& euclidean) -> py::tuple
+        const py::object& limitDims, const kden::Bandwidth& euclidean) -> py::tuple
     {
         const auto [pts, single] = queryPoints(x, tree.nDim());
         const std::vector<std::size_t> ks = batchCounts(nNeighbor, pts.size());
+        const auto limits = batchLimits(limitDims, pts.size(), tree.nDim(), single);
         std::vector<std::vector<kden::Neighbor>> res;
         if (!errCov.is_none())
         {
             const kden::Bandwidth bw = errorsBandwidth(bandwidth, euclidean);
             const auto errs = batchErrors(errCov, pts.size(), errDims.size());
             const py::gil_scoped_release release;
-            res = tree.neighbors(pts, ks, errDims, errs, bw);
+            res = tree.neighbors(pts, ks, errDims, errs, bw, limits);
         }
         else
         {
             if (!errDims.empty()) { throw py::value_error("errDims was given without errCov"); }
             const auto [bws, shared] = batchBandwidths(bandwidth, pts.size(), euclidean);
             const py::gil_scoped_release release;
-            res = shared ? tree.neighbors(pts, ks, bws.front()) : tree.neighbors(pts, ks, bws);
+            res = shared ? tree.neighbors(pts, ks, bws.front(), limits) : tree.neighbors(pts, ks, bws, limits);
         }
         std::size_t k = 0;
         for (const auto& r : res) { k = std::max(k, r.size()); }
@@ -690,12 +693,13 @@ namespace kdenbind {
                 }, docs.at(6), py::arg("idx"))
             .def("neighbors", [](const Bound& t, const QueryArray& x, const py::object& nNeighbor,
                     const py::object& bandwidth, const std::vector<std::size_t>& errDims,
-                    const py::object& errCov) -> py::tuple
+                    const py::object& errCov, const py::object& limitDims) -> py::tuple
                 {
-                    return neighbors(t, x, nNeighbor, bandwidth, errDims, errCov,
+                    return neighbors(t, x, nNeighbor, bandwidth, errDims, errCov, limitDims,
                         kden::Bandwidth::identity(t.nDim()));
                 }, docs.at(7), py::arg("x"), py::arg("nNeighbor"), py::arg("bandwidth") = py::none(),
-                py::arg("errDims") = std::vector<std::size_t>{}, py::arg("errCov") = py::none())
+                py::arg("errDims") = std::vector<std::size_t>{}, py::arg("errCov") = py::none(),
+                py::arg("limitDims") = py::none())
             .def_static("left", &TreeT::left, docs.at(8), py::arg("idx"))
             .def_static("right", &TreeT::right, docs.at(9), py::arg("idx"))
             .def_static("parent", &TreeT::parent, docs.at(10), py::arg("idx"))

@@ -26,6 +26,7 @@ auto main() -> int {
         result += testKDTreeNeighbors();
         result += testKDTreeNeighborsBatch();
         result += testKDTreeNeighborsErrors();
+        result += testKDTreeNeighborsLimits();
         result += testKernelDensityConstruction();
         result += testRefinementList();
         result += testKernelDensityPdf();

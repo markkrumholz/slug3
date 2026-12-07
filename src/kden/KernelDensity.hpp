@@ -24,7 +24,6 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -504,7 +503,8 @@ namespace kden {
          *   nDim dimensions, bandwidth is reduced, marginalDims has a
          *   dimension not below nDim or a repeated one, F or R is empty,
          *   massTol is not in [0, 1), or limitDims is neither empty nor
-         *   nDim elements each -1, 0, or +1
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x0 a limit
          * @throws std::domain_error if the bandwidth's blocks needed
          *   are not positive definite, or every point's conditional
          *   weight underflows to zero (x0_F is too far from every point)
@@ -1221,7 +1221,7 @@ namespace kden {
                 throw std::invalid_argument("KernelDensity::conditional: massTol must be in [0, 1)");
             }
             auto [dimsF, dimsR, inG, inGR] = classifyDims(x0, marginalDims);
-            const auto [limits, hasLimits] = effectiveLimits(limitDims, dimsF);
+            const auto [limits, hasLimits] = effectiveLimits(limitDims, x0, dimsF);
 
             // The metrics: M' over F and R, S over F, and the shift K
             const Bandwidth mPrime = bandwidth.reduce(inG);
@@ -1257,7 +1257,7 @@ namespace kden {
                     // Clamping for a limit makes this a = x_F - x0_F, with
                     // the limited elements of a set as for conditional()
                     const std::size_t d = dimsF[f]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    a(static_cast<Eigen::Index>(f)) = clampToLimit(pos[d], x0[d], limits[d]) - x0[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                    a(static_cast<Eigen::Index>(f)) = Tree::clampToLimit(pos[d], x0[d], limits[d]) - x0[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 }
                 const Eigen::VectorXd ka = shift * a;
                 for (std::size_t r = 0; r < nR; ++r)
@@ -1443,12 +1443,12 @@ namespace kden {
             const std::size_t leafSize = 16,
             const std::vector<std::vector<int>>& limitDims = {}) const -> std::vector<ConditionalDensity<AuxType>>
         {
-            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
+            Tree::checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
             return parallelEval<ConditionalDensity<AuxType>>(x0.size(),
                 [&](const std::size_t i) -> ConditionalDensity<AuxType>
             {
                 return conditional(x0[i], marginalDims, massTol, bandwidth, leafSize, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    limitsFor(limitDims, i));
+                    Tree::limitsFor(limitDims, i));
             });
         }
 
@@ -1508,13 +1508,13 @@ namespace kden {
             const std::vector<std::vector<int>>& limitDims = {}) const -> std::vector<ConditionalDensity<AuxType>>
         {
             this->checkErrors(x0, errDims, errCov, marginalDims, "KernelDensity::conditional");
-            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
+            Tree::checkLimitCount(limitDims, x0.size(), "KernelDensity::conditional");
             return parallelEval<ConditionalDensity<AuxType>>(x0.size(),
                 [&](const std::size_t i) -> ConditionalDensity<AuxType>
             {
                 return conditional(x0[i], marginalDims, massTol, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                     bandwidth.convolveCov(this->embedErrors(errDims, errCov[i])), leafSize, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    limitsFor(limitDims, i));
+                    Tree::limitsFor(limitDims, i));
             });
         }
 
@@ -1547,12 +1547,12 @@ namespace kden {
             const std::vector<std::vector<int>>& limitDims = {}) const
             -> std::vector<Sample>
         {
-            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
+            Tree::checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
             return parallelEval<Sample>(x0.size(),
                 [&](const std::size_t i) -> Sample
             {
                 return conditionalSample(x0[i], marginalDims, massTol, bandwidth, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    limitsFor(limitDims, i));
+                    Tree::limitsFor(limitDims, i));
             });
         }
 
@@ -1607,13 +1607,13 @@ namespace kden {
             -> std::vector<Sample>
         {
             this->checkErrors(x0, errDims, errCov, marginalDims, "KernelDensity::conditionalSample");
-            checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
+            Tree::checkLimitCount(limitDims, x0.size(), "KernelDensity::conditionalSample");
             return parallelEval<Sample>(x0.size(),
                 [&](const std::size_t i) -> Sample
             {
                 return conditionalSample(x0[i], marginalDims, massTol, // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                     bandwidth.convolveCov(this->embedErrors(errDims, errCov[i])), // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-                    limitsFor(limitDims, i));
+                    Tree::limitsFor(limitDims, i));
             });
         }
 
@@ -1711,104 +1711,31 @@ namespace kden {
         /**
          * @brief Check limitDims and restrict it to the fixed dimensions, for conditional()
          * @param limitDims As for conditional()
+         * @param x0 As for conditional()
          * @param dimsF The fixed dimensions F
          * @return One element per dimension: limitDims's for a dimension
          *   in F, zero for any other (or for every one, if limitDims is
          *   empty); and whether any is nonzero
          * @throws std::invalid_argument if limitDims is neither empty nor
-         *   nDim elements each -1, 0, or +1
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x0 in F a limit
          */
         [[nodiscard]] auto effectiveLimits(const std::vector<int>& limitDims,
+            const std::vector<double>& x0,
             const std::vector<std::size_t>& dimsF) const -> std::pair<std::vector<int>, bool>
         {
             const std::size_t nDim = this->nDim_;
             std::vector<int> limits(nDim, 0);
             if (limitDims.empty()) { return {std::move(limits), false}; }
-            if (limitDims.size() != nDim ||
-                !std::ranges::all_of(limitDims, [](const int l) -> bool { return l >= -1 && l <= 1; }))
-            {
-                throw std::invalid_argument("KernelDensity::conditional: limitDims must be empty or "
-                    "have nDim elements, each -1, 0, or +1");
-            }
+            Tree::checkLimitValues(limitDims, nDim, "KernelDensity::conditional");
             bool any = false;
             for (const std::size_t d : dimsF)
             {
                 limits[d] = limitDims[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                Tree::checkLimitFinite(x0[d], limits[d], "KernelDensity::conditional"); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 any = any || limits[d] != 0; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             }
             return {std::move(limits), any};
-        }
-
-        /**
-         * @brief A coordinate, clamped for a limit on it
-         * @param x The coordinate
-         * @param x0 The limit
-         * @param limit -1 if x0 is a lower limit, +1 if an upper limit,
-         *   0 if neither
-         * @return min(x, x0) for a lower limit, max(x, x0) for an upper
-         *   limit, x otherwise: the coordinate that puts a point on the
-         *   allowed side of a limit exactly on it (see conditional())
-         */
-        [[nodiscard]] static auto clampToLimit(const double x, const double x0, const int limit) -> double
-        {
-            if (limit < 0) { return std::min(x, x0); }
-            if (limit > 0) { return std::max(x, x0); }
-            return x;
-        }
-
-        /**
-         * @brief A point (or a box corner), clamped for limits
-         * @param x The point
-         * @param x0 The values limits apply to (as for clampToLimit())
-         * @param limits Each dimension's limit, as for clampToLimit()
-         * @param hasLimits Whether any element of limits is nonzero
-         * @param out Scratch space for the clamped point, nDim elements
-         *   (unused, and may be empty, if hasLimits is false)
-         * @return x itself if hasLimits is false; otherwise out, holding
-         *   x clamped dimension by dimension
-         */
-        [[nodiscard]] static auto clampPoint(const std::span<const double> x, const std::vector<double>& x0,
-            const std::vector<int>& limits, const bool hasLimits, std::vector<double>& out) -> std::span<const double>
-        {
-            if (!hasLimits) { return x; }
-            for (std::size_t d = 0; d < out.size(); ++d)
-            {
-                out[d] = clampToLimit(x[d], x0[d], limits[d]); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-            }
-            return out;
-        }
-
-        /**
-         * @brief Check that a batch has no limits, or limits for every point
-         * @param limitDims The limits, as for the batch conditional()
-         * @param nPoints The number of points
-         * @param who The caller, for the error message
-         * @throws std::invalid_argument if limitDims is neither empty nor
-         *   one element per point
-         */
-        static void checkLimitCount(const std::vector<std::vector<int>>& limitDims,
-            const std::size_t nPoints, const std::string& who)
-        {
-            if (!limitDims.empty() && limitDims.size() != nPoints)
-            {
-                throw std::invalid_argument(who + ": limitDims must be empty or have one element "
-                    "per point");
-            }
-        }
-
-        /**
-         * @brief One point's limits, from a batch's
-         * @param limitDims The limits, as for the batch conditional();
-         *   checked by checkLimitCount()
-         * @param i The point
-         * @return limitDims[i], or an empty vector (no limits) if
-         *   limitDims is empty
-         */
-        [[nodiscard]] static auto limitsFor(const std::vector<std::vector<int>>& limitDims,
-            const std::size_t i) -> const std::vector<int>&
-        {
-            static const std::vector<int> none;
-            return limitDims.empty() ? none : limitDims[i]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         }
 
         /**
@@ -1861,7 +1788,7 @@ namespace kden {
          * and its "uncertainty" an upper bound, so the list opens the
          * node with the largest upper bound. With limits, each point,
          * and each node's bounding box, is first clamped (see
-         * clampToLimit()); the clamped box is exactly the set of the
+         * KDTree::clampToLimit()); the clamped box is exactly the set of the
          * box's clamped points, so its bounds remain rigorous.
          */
         [[nodiscard]] auto selectConditional(const std::vector<double>& xF,
@@ -1890,7 +1817,7 @@ namespace kden {
                 {
                     for (std::size_t i = node.start_; i < node.start_ + node.count_; ++i)
                     {
-                        const auto pos = clampPoint(pts.position(i), xF, limits, hasLimits, clamped);
+                        const auto pos = Tree::clampPoint(pts.position(i), xF, limits, hasLimits, clamped);
                         const double w = pts.weight(i) * std::exp(-weightMetric.dist2(xF, pos, scratch));
                         if (w > 0.0)
                         {
@@ -1902,8 +1829,8 @@ namespace kden {
                     return;
                 }
                 const auto [r2min, r2max] = bound.bounds(
-                    clampPoint(this->nodeLo(idx), xF, limits, hasLimits, clampedLo),
-                    clampPoint(this->nodeHi(idx), xF, limits, hasLimits, clampedHi));
+                    Tree::clampPoint(this->nodeLo(idx), xF, limits, hasLimits, clampedLo),
+                    Tree::clampPoint(this->nodeHi(idx), xF, limits, hasLimits, clampedHi));
                 const double w = nodeW_[idx]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 const double lo = w * std::exp(-r2max);
                 const double hi = w * std::exp(-r2min);

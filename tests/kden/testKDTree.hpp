@@ -7,8 +7,8 @@
  * bounding box and the split invariants, with and without auxiliary
  * data), and the nearest-neighbor search, single-point and batched,
  * against brute force for Euclidean, diagonal, strongly correlated,
- * and partially-unspecified metrics, and the blocked build used for
- * large nodes. (Bandwidth itself is tested in
+ * and partially-unspecified metrics, with and without lower and upper
+ * limits, and the blocked build used for large nodes. (Bandwidth itself is tested in
  * testBandwidth.hpp.) Test data carry their original index as
  * auxiliary data, so results can be matched to brute force point by
  * point even though building the tree reorders them.
@@ -729,6 +729,230 @@ inline auto testKDTreeNeighborsErrors() -> int
     if (thrown != 4)
     {
         std::cerr << "testKDTreeNeighborsErrors: only " << thrown << " of 4 invalid searches threw\n";
+        ++failures;
+    }
+    return failures;
+}
+
+/**
+ * @brief Compare one neighbor search with limits with brute force
+ * @param tree The tree
+ * @param x The search point
+ * @param k Number of neighbors requested
+ * @param bandwidth The metric (reduced here for x's NaNs if needed, as the search does)
+ * @param limits The limits, one per dimension (-1 lower, 0 none, +1 upper)
+ * @param what Label to print on failure
+ * @return 0 if the search returns exactly the brute-force neighbors, 1 otherwise
+ * @details
+ * Brute force clamps each point's coordinate in a dimension x
+ * specifies to min(p, x) for a lower limit, or max(p, x) for an upper
+ * limit, and measures its distance from x in the metric.
+ */
+inline auto checkLimitedNeighbors(const KDTestTree& tree, const std::vector<double>& x,
+    const std::size_t k, const kden::Bandwidth& bandwidth, const std::vector<int>& limits,
+    const std::string& what) -> int
+{
+    const kden::Bandwidth effective = bandwidth.matches(x) ?
+        bandwidth : bandwidth.reduce(kden::Bandwidth::nanPattern(x));
+    const auto& data = tree.data();
+    std::vector<double> byOrig(data.size());
+    std::vector<double> clamped(x.size());
+    for (std::size_t i = 0; i < data.size(); ++i)
+    {
+        const auto pos = data.position(i);
+        for (std::size_t d = 0; d < x.size(); ++d)
+        {
+            clamped[d] = pos[d];
+            if (std::isnan(x[d])) { continue; }
+            if (limits[d] < 0) { clamped[d] = std::min(pos[d], x[d]); }
+            if (limits[d] > 0) { clamped[d] = std::max(pos[d], x[d]); }
+        }
+        byOrig[data.aux(i)] = effective.dist2(x, clamped);
+    }
+    std::vector<double> sorted = byOrig;
+    std::ranges::sort(sorted);
+
+    const auto result = tree.neighbors(x, k, bandwidth, limits);
+    const std::size_t expect = std::min(k, data.size());
+    bool ok = result.size() == expect;
+    for (std::size_t j = 0; ok && j < expect; ++j)
+    {
+        ok = result[j].dist2_ == sorted[j] && byOrig[data.aux(result[j].idx_)] == result[j].dist2_;
+    }
+    if (!ok)
+    {
+        std::cerr << "testKDTreeNeighborsLimits: " << what << ": k = " << k
+            << " search disagrees with brute force\n";
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * @brief Check neighbor searches with lower and upper limits
+ * @return Number of failures
+ * @details
+ * Single searches are compared with brute force on clamped points, for
+ * several patterns of limits, Euclidean and correlated metrics, and a
+ * limit on a dimension the search leaves unspecified (which has no
+ * effect). Limits beyond every point make every distance zero; limits
+ * all zero match a search without limits. Batches (per-search
+ * bandwidths, a shared one, the Euclidean one, and with errors) match
+ * single searches with each point's limits, and invalid limits throw.
+ */
+inline auto testKDTreeNeighborsLimits() -> int
+{
+    int failures = 0;
+    const std::size_t nDim = 5;
+    auto owned = makeKDTestData(3000, nDim, 3, 21);
+    auto data = owned.view();
+    const kden::Bandwidth full = silvermanBandwidth(data);
+    const kden::Bandwidth euclid = kden::Bandwidth::identity(nDim);
+    const KDTestTree tree(data, 8, full);
+
+    const std::vector<std::vector<int>> patterns{
+        {-1, 0, 0, 0, 0}, {0, 1, 0, -1, 0}, {1, 1, -1, -1, 1}, {-1, -1, -1, -1, -1}};
+    std::mt19937 gen(31); // NOLINT(cert-msc32-c,cert-msc51-cpp) -- fixed seed for a reproducible test
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    for (std::size_t q = 0; q < 20; ++q)
+    {
+        std::vector<double> x = positionOf(tree.data(), (q * 149) % data.size());
+        for (auto& v : x) { v += (q % 5 == 0 ? 3.0 : 0.1) * gauss(gen); }
+        for (const auto& lim : patterns)
+        {
+            for (const std::size_t k : {1UL, 9UL, 60UL})
+            {
+                failures += checkLimitedNeighbors(tree, x, k, euclid, lim, "Euclidean");
+                failures += checkLimitedNeighbors(tree, x, k, full, lim, "full correlated metric");
+                failures += checkLimitedNeighbors(tree, withNanAt(x, 2), k, full, lim,
+                    "dimension 2 unspecified (its limit ignored)");
+            }
+        }
+    }
+
+    // A limit on an unspecified dimension has no effect
+    const std::vector<double> x0 = positionOf(tree.data(), 11);
+    const auto xPart = withNanAt(x0, 2);
+    const auto plain = tree.neighbors(xPart, 20, full);
+    const auto ignored = tree.neighbors(xPart, 20, full, {0, 0, 1, 0, 0});
+    bool same = plain.size() == ignored.size();
+    for (std::size_t j = 0; same && j < plain.size(); ++j)
+    {
+        same = plain[j].idx_ == ignored[j].idx_ && plain[j].dist2_ == ignored[j].dist2_;
+    }
+    // ... and neither do limits that are all zero
+    const auto zero = tree.neighbors(x0, 20, full, std::vector<int>(nDim, 0));
+    const auto none = tree.neighbors(x0, 20, full);
+    same = same && zero.size() == none.size();
+    for (std::size_t j = 0; same && j < zero.size(); ++j)
+    {
+        same = zero[j].idx_ == none[j].idx_ && zero[j].dist2_ == none[j].dist2_;
+    }
+    if (!same)
+    {
+        std::cerr << "testKDTreeNeighborsLimits: ignored or all-zero limits change the result\n";
+        ++failures;
+    }
+
+    // Lower limits below every point: every point clamps onto x
+    std::vector<double> below(nDim, std::numeric_limits<double>::infinity());
+    for (std::size_t i = 0; i < data.size(); ++i)
+    {
+        const auto pos = tree.data().position(i);
+        for (std::size_t d = 0; d < nDim; ++d) { below[d] = std::min(below[d], pos[d] - 1.0); }
+    }
+    const auto all = tree.neighbors(below, 40, full, std::vector<int>(nDim, -1));
+    if (all.size() != 40 || !std::ranges::all_of(all, [](const kden::Neighbor& n) -> bool { return n.dist2_ == 0.0; }))
+    {
+        std::cerr << "testKDTreeNeighborsLimits: limits satisfied by every point do not give distance zero\n";
+        ++failures;
+    }
+
+    // Batches match single searches with each point's limits
+    std::vector<std::vector<double>> xs;
+    std::vector<std::size_t> ks;
+    std::vector<kden::Bandwidth> bws;
+    std::vector<std::vector<int>> lims;
+    std::vector<Eigen::MatrixXd> errCov;
+    const std::vector<std::size_t> errDims{0, 3};
+    for (std::size_t q = 0; q < 40; ++q)
+    {
+        xs.push_back(positionOf(tree.data(), (q * 67) % data.size()));
+        xs.back()[1] += 0.2;
+        if (q % 4 == 0) { xs.back() = withNanAt(xs.back(), 2); }
+        ks.push_back(1 + (q % 25));
+        bws.push_back(q % 2 == 0 ? full : euclid);
+        lims.push_back(patterns[q % patterns.size()]);
+        const double s = 0.05 * static_cast<double>(1 + (q % 4));
+        errCov.push_back(s * s * Eigen::MatrixXd::Identity(2, 2));
+    }
+    auto sameAsSingle = [&tree, &xs, &ks, &lims](const std::vector<std::vector<kden::Neighbor>>& batch,
+        const auto& bandwidthFor, const double relTol) -> bool
+    {
+        if (batch.size() != xs.size()) { return false; }
+        for (std::size_t q = 0; q < xs.size(); ++q)
+        {
+            const auto single = tree.neighbors(xs[q], ks[q], bandwidthFor(q), lims[q]);
+            if (single.size() != batch[q].size()) { return false; }
+            for (std::size_t j = 0; j < single.size(); ++j)
+            {
+                if (single[j].idx_ != batch[q][j].idx_ ||
+                    std::abs(single[j].dist2_ - batch[q][j].dist2_) > relTol * single[j].dist2_) { return false; }
+            }
+        }
+        return true;
+    };
+    auto convolved = [&full, &errDims](const Eigen::MatrixXd& c) -> kden::Bandwidth
+    {
+        Eigen::MatrixXd m = Eigen::MatrixXd::Zero(5, 5);
+        for (std::size_t a = 0; a < 2; ++a)
+        {
+            for (std::size_t b = 0; b < 2; ++b)
+            {
+                m(static_cast<Eigen::Index>(errDims[a]), static_cast<Eigen::Index>(errDims[b])) =
+                    c(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(b));
+            }
+        }
+        return full.convolveCov(m);
+    };
+    if (!sameAsSingle(tree.neighbors(xs, ks, bws, lims),
+            [&bws](const std::size_t q) -> const kden::Bandwidth& { return bws[q]; }, 0.0) ||
+        !sameAsSingle(tree.neighbors(xs, ks, full, lims),
+            [&full](const std::size_t) -> const kden::Bandwidth& { return full; }, 0.0) ||
+        !sameAsSingle(tree.neighbors(xs, ks, lims),
+            [&euclid](const std::size_t) -> const kden::Bandwidth& { return euclid; }, 0.0) ||
+        !sameAsSingle(tree.neighbors(xs, ks, errDims, errCov, full, lims),
+            [&convolved, &errCov](const std::size_t q) -> kden::Bandwidth { return convolved(errCov[q]); }, 0.0))
+    {
+        std::cerr << "testKDTreeNeighborsLimits: a batch with limits differs from single searches\n";
+        ++failures;
+    }
+
+    // Invalid limits throw
+    int thrown = 0;
+    auto expectThrow = [&thrown](auto&& f) -> void
+    {
+        try { f(); } catch (const std::invalid_argument&) { ++thrown; }
+    };
+    const std::vector<std::vector<int>> shortLims(lims.begin(), lims.end() - 1);
+    expectThrow([&] { (void)tree.neighbors(x0, 3, full, std::vector<int>{-1, 0}); });          // wrong size
+    expectThrow([&] { (void)tree.neighbors(x0, 3, full, std::vector<int>{0, 2, 0, 0, 0}); });  // bad value
+    expectThrow([&] { (void)tree.neighbors(x0, 3, std::vector<int>{0, 0, -2, 0, 0}); });       // Euclidean overload
+    expectThrow([&] { (void)tree.neighbors(xs, ks, bws, shortLims); });
+    expectThrow([&] { (void)tree.neighbors(xs, ks, full, shortLims); });
+    expectThrow([&] { (void)tree.neighbors(xs, ks, shortLims); });
+    expectThrow([&] { (void)tree.neighbors(xs, ks, errDims, errCov, full, shortLims); });
+    auto badLims = lims;
+    badLims[13] = {0, 0, 0, 0, 3};
+    expectThrow([&] { (void)tree.neighbors(xs, ks, full, badLims); });                          // thrown in the loop
+    // A limit at an infinite value (which would give NaN distances)
+    auto xInf = x0;
+    xInf[1] = -std::numeric_limits<double>::infinity();
+    expectThrow([&] { (void)tree.neighbors(xInf, 3, full, std::vector<int>{0, -1, 0, 0, 0}); });
+    expectThrow([&] { (void)tree.neighbors(xInf, 3, std::vector<int>{0, 1, 0, 0, 0}); });
+    if (thrown != 10)
+    {
+        std::cerr << "testKDTreeNeighborsLimits: only " << thrown << " of 10 invalid searches threw\n";
         ++failures;
     }
     return failures;
