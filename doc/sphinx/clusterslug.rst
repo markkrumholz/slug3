@@ -50,31 +50,40 @@ The basic steps required to perform inference are as follows:
    available in the library. A ``cluster_slug`` object can have multiple filter sets loaded at
    once; just call ``add_filterset`` as many times as needed.
 
-#. Supply a set of observed photometry, along with an optional set of photometric uncertainties, by doing
+#. Supply a set of observed photometry, along with an optional set of photometric uncertainties and optional statements that some photometric measurements are lower or upper limits, by doing
 
    .. code-block:: python
 
-       results = cs.conditional(phot, errors=photerr)
+       results = cs.conditional(phot, errors=photerr, loLims=loLims, upLims=upLims)
 
    or, if more than one filter set was loaded at the previous step,
 
    .. code-block:: python
 
-       results = cs.conditional(phot, errors=photerr, filterset=fs)
+       results = cs.conditional(phot, errors=photerr, loLims=loLims, upLims=upLims, filterset=fs)
 
    Here ``fs`` is a list of filters specifying which filter set the photometry is for (not
    needed if only a single filter set is loaded, but otherwise required), ``phot`` is an array of
    magnitudes or log luminosities (depending on the photometric system) and ``photerr`` is an array
    (or ``astropy.units.Quantity``) of errors, both of length ``nfilter``, where ``nfilter`` is the
-   number of filters in the filterset added in the previous step. The returned value ``results``
-   will be a ``KDE`` object giving the PDF of cluster physical properties conditional on the input
-   photometry and photometric errors. Alternatively, ``phot`` and ``photerr`` can be arrays of
-   shape ``(M,nfilter)``, in which case the function will return a list of ``KDE`` objects of
-   length ``M``, one per row of ``phot``; these will be computed in parallel. The input ``phot``
-   and ``photerr`` must be in the same photometric system as used in the library; use 
-   ``phot_convert`` (:ref:`sec-slugpy`) if necessary to convert observations into the photometric
-   system used in the library. For photometric systems using magnitudes, the input ``phot``
-   must be absolute magnitudes, not apparent ones.
+   number of filters in the filterset added in the previous step. The optional arguments ``loLims``
+   and ``upLims`` are boolean arrays of length ``nfilter`` that specify whether each photometric
+   value is a measurement (if both ``upLims`` and ``loLims`` are ``False`` -- the default value)
+   for that filter, or a lower or upper limit (if ``loLims`` or ``upLims`` is ``True`` for that
+   filter, respectively). The returned value ``results`` will be a ``KDE`` object giving the PDF
+   of cluster physical properties conditional on the input photometry, photometric errors, and limits.
+   Alternatively, ``phot``, ``photerr``, ``loLims``, and ``upLims`` can be arrays of shape
+   ``(M,nfilter)``, in which case the function will return a list of ``KDE`` objects of
+   length ``M``, one per row of ``phot``; these will be computed in parallel. The ``loLims`` and
+   ``upLims`` arrays can also be of shape ``(nfilter,)``, in which case they will be broadcast
+   to all rows, i.e., every row uses the same flags for a given filter. The input
+   ``phot`` and ``photerr`` must be in the same photometric system as used in the library; use
+   ``phot_convert`` (:ref:`sec-slugpy`) if necessary to convert observations into the
+   photometric system used in the library. For photometric systems using magnitudes, the input
+   ``phot`` must be absolute magnitudes, not apparent ones. **Important note on limits:** lower
+   and upper limits use the same units as the photometry, which means that non-detections that
+   set upper limits on the flux must be described as *lower limits* on the magnitude for filters
+   that use magnitude units, and as *upper limits* on filters that use log luminosity units.
 
 #. The ``KDE`` objects in results can be used to compute the full PDF of physical properties at any given set of physical parameters by doing
 
@@ -112,7 +121,7 @@ The basic steps required to perform inference are as follows:
 
    .. code-block:: python
 
-       pts, wgts, idx = cs.conditional_sample(phot, errors=photerr, filterset=fs)
+       pts, wgts, idx = cs.conditional_sample(phot, errors=photerr, loLims=loLims, upLims=upLims, filterset=fs)
 
    This returns the sample points, weights, and indices from which the ``KDE`` is constructed;
    here ``pts`` is an array of shape ``(npts, nqty)``, where ``npts`` is the number of points
@@ -128,16 +137,20 @@ The basic steps required to perform inference are as follows:
 
    .. code-block:: python
 
-       dist, idx = cs.neighbors(phot, n, errors=photerr)
+       dist, idx = cs.neighbors(phot, n, errors=photerr, loLims=loLims, upLims=upLims)
 
    where ``n`` is the number of neighbors to find. As with ``conditional``, if more than one filter
    set is loaded, then the ``filterset`` keyword is also required to specify which filter set
    to use. The return values ``dist`` and ``idx`` are the distances and indices in the library
-   of the ``n`` nearest neighbors of the input cluster. Clusters that have at least a few neighbors
-   with distances :math:`<2` can be regarded as well-fit by the library, while clusters for which
-   the nearest neighbor has a distance :math:`\gtrsim 4` are probably not well-fit by the library. However,
-   there is no strict goodness of fit test for a single cluster with a probabilistic model, so
-   this is only a rule of thumb.
+   of the ``n`` nearest neighbors of the input cluster; for the purposes of finding neighbors,
+   photometric limits are handled by treating library clusters on the allowed side of the limit
+   as contributing zero to the distance in that band. The distance is averaged over the bands
+   with measurements only, so that satisfied limits do not lower it, and at least one band must
+   be a measurement rather than a limit. Clusters that have at least a few neighbors with
+   distances :math:`<2` can be regarded as well-fit by the library, while clusters for which
+   the nearest neighbor has a distance :math:`\gtrsim 4` are probably not well-fit by the
+   library. However, there is no strict goodness of fit test for a single cluster with a
+   probabilistic model, so this is only a rule of thumb.
 
 This is only a partial list of the capabilities of ``cluster_slug``; see :ref:`sec-slugpy-full` for
 full documentation of all its methods and properties.
@@ -323,11 +336,13 @@ uncertainties and the chosen bandwidth. To judge this, ``cluster_slug`` provides
 
 .. code-block:: python
 
-    dist, idx = cs.neighbors(phot, n, errors=photerr)
+    dist, idx = cs.neighbors(phot, n, errors=photerr, loLims=loLims, upLims=upLims)
 
-where ``n`` is the number of neighbors to find and ``phot`` and ``photerr`` are the photometry
-and photometric errors, as in the :ref:`directions <sec-cluster-slug-quickstart>` above. This
-will return the distances ``dist`` and indices in the library ``idx`` of the ``n`` clusters
+where ``n`` is the number of neighbors to find, ``phot`` and ``photerr`` are the photometry
+and photometric errors, and ``loLims`` and ``upLims`` specify which photometric values are
+actual measurements and which are lower / upper limits, as in the
+:ref:`directions <sec-cluster-slug-quickstart>` above. This will return the distances
+``dist`` and indices in the library ``idx`` of the ``n`` clusters
 that are closest to the input photometry, where closest is judged using the distance metric
 defined by the kernel. For a good choice of bandwidth, most observed clusters should have
 at least a few neighbors for which ``dist`` is below 2. If this is not the case, you should
