@@ -984,9 +984,15 @@ def test_neighbors_limits() -> None:
     dist_z, _ = lib.neighbors(bright, 10, loLims=True)
     assert np.array_equal(np.asarray(dist_z), np.zeros(10))
 
+    # norm keeps its positional slot, ahead of the limits
+    dist_p, rows_p = lib.neighbors(phot, 4, None, None, None, "Euclidean", lo, up)
+    assert isinstance(dist_p, u.Quantity) and np.array_equal(rows_p, rows_e)
+
     # Bad masks
     with pytest.raises(ValueError, match="loLims has shape"):
         lib.neighbors(phot[0], 3, loLims=np.zeros(6, dtype=bool))
+    with pytest.raises(ValueError, match="not finite"):
+        lib.neighbors(np.array([np.inf, 20.0]), 3, loLims=[True, False])
     with pytest.raises(ValueError, match="both a lower and an upper limit"):
         lib.neighbors(phot, 3, loLims=lo, upLims=lo)
     with pytest.raises(TypeError, match="upLims must be a boolean array"):

@@ -5054,6 +5054,15 @@ def test_neighbors_limits():
             obj.neighbors(q, 3, bw, limitDims=np.zeros((2, 4), dtype=int))
         with pytest.raises(TypeError, match="limitDims"):
             obj.neighbors(q[0], 3, bw, limitDims=[0.0, 1.0, 0.0, 0.0])
+        # A limit at an infinite value is rejected (it would give NaN
+        # distances); an infinite value that is not a limit is not
+        q_inf = q[0].copy()
+        q_inf[1] = -np.inf
+        with pytest.raises(ValueError, match="finite"):
+            obj.neighbors(q_inf, 3, bw, limitDims=[0, -1, 0, 0])
+        obj.neighbors(q_inf, 3, bw, limitDims=[1, 0, 0, 0])
+    with pytest.raises(ValueError, match="finite"):
+        kde.conditional(np.array([np.inf, nan, 0.0, nan]), 0.0, bandwidth=bw, limitDims=[1, 0, 0, 0])
 
 
 def test_get_file_path(tmp_path, monkeypatch):

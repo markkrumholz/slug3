@@ -503,7 +503,8 @@ namespace kden {
          *   nDim dimensions, bandwidth is reduced, marginalDims has a
          *   dimension not below nDim or a repeated one, F or R is empty,
          *   massTol is not in [0, 1), or limitDims is neither empty nor
-         *   nDim elements each -1, 0, or +1
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x0 a limit
          * @throws std::domain_error if the bandwidth's blocks needed
          *   are not positive definite, or every point's conditional
          *   weight underflows to zero (x0_F is too far from every point)
@@ -1220,7 +1221,7 @@ namespace kden {
                 throw std::invalid_argument("KernelDensity::conditional: massTol must be in [0, 1)");
             }
             auto [dimsF, dimsR, inG, inGR] = classifyDims(x0, marginalDims);
-            const auto [limits, hasLimits] = effectiveLimits(limitDims, dimsF);
+            const auto [limits, hasLimits] = effectiveLimits(limitDims, x0, dimsF);
 
             // The metrics: M' over F and R, S over F, and the shift K
             const Bandwidth mPrime = bandwidth.reduce(inG);
@@ -1710,14 +1711,17 @@ namespace kden {
         /**
          * @brief Check limitDims and restrict it to the fixed dimensions, for conditional()
          * @param limitDims As for conditional()
+         * @param x0 As for conditional()
          * @param dimsF The fixed dimensions F
          * @return One element per dimension: limitDims's for a dimension
          *   in F, zero for any other (or for every one, if limitDims is
          *   empty); and whether any is nonzero
          * @throws std::invalid_argument if limitDims is neither empty nor
-         *   nDim elements each -1, 0, or +1
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x0 in F a limit
          */
         [[nodiscard]] auto effectiveLimits(const std::vector<int>& limitDims,
+            const std::vector<double>& x0,
             const std::vector<std::size_t>& dimsF) const -> std::pair<std::vector<int>, bool>
         {
             const std::size_t nDim = this->nDim_;
@@ -1728,6 +1732,7 @@ namespace kden {
             for (const std::size_t d : dimsF)
             {
                 limits[d] = limitDims[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                Tree::checkLimitFinite(x0[d], limits[d], "KernelDensity::conditional"); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 any = any || limits[d] != 0; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             }
             return {std::move(limits), any};

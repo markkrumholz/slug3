@@ -945,9 +945,14 @@ inline auto testKDTreeNeighborsLimits() -> int
     auto badLims = lims;
     badLims[13] = {0, 0, 0, 0, 3};
     expectThrow([&] { (void)tree.neighbors(xs, ks, full, badLims); });                          // thrown in the loop
-    if (thrown != 8)
+    // A limit at an infinite value (which would give NaN distances)
+    auto xInf = x0;
+    xInf[1] = -std::numeric_limits<double>::infinity();
+    expectThrow([&] { (void)tree.neighbors(xInf, 3, full, std::vector<int>{0, -1, 0, 0, 0}); });
+    expectThrow([&] { (void)tree.neighbors(xInf, 3, std::vector<int>{0, 1, 0, 0, 0}); });
+    if (thrown != 10)
     {
-        std::cerr << "testKDTreeNeighborsLimits: only " << thrown << " of 8 invalid searches threw\n";
+        std::cerr << "testKDTreeNeighborsLimits: only " << thrown << " of 10 invalid searches threw\n";
         ++failures;
     }
     return failures;

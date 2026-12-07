@@ -560,7 +560,8 @@ namespace kden {
          * @throws std::invalid_argument if x or bandwidth is not for
          *   nDim dimensions, bandwidth has been reduced for a different
          *   pattern of NaNs than x's, or limitDims is neither empty nor
-         *   nDim elements each -1, 0, or +1
+         *   nDim elements each -1, 0, or +1, or makes an infinite value
+         *   of x a limit
          * @throws std::domain_error if reducing bandwidth fails (see
          *   Bandwidth::reduce())
          * @details
@@ -948,13 +949,31 @@ namespace kden {
         }
 
         /**
+         * @brief Check that a value made a limit is finite
+         * @param x0 The value
+         * @param limit Its limit: -1, 0, or +1
+         * @param who The caller, for the error message
+         * @throws std::invalid_argument if limit is nonzero and x0 is
+         *   infinite (or NaN): clamping a point to an infinite limit
+         *   would give it an undefined (NaN) offset from x0
+         */
+        static void checkLimitFinite(const double x0, const int limit, const std::string& who)
+        {
+            if (limit != 0 && !std::isfinite(x0))
+            {
+                throw std::invalid_argument(who + ": a value marked as a limit must be finite");
+            }
+        }
+
+        /**
          * @brief A neighbor search's limits, checked and restricted to the dimensions it specifies
          * @param limitDims As for neighbors()
          * @param x The search point, with nDim elements
          * @return One element per dimension: limitDims's for a dimension
          *   x specifies (not NaN), zero for any other (or for every one,
          *   if limitDims is empty); and whether any is nonzero
-         * @throws std::invalid_argument as for checkLimitValues()
+         * @throws std::invalid_argument as for checkLimitValues(), or if
+         *   a value of x limitDims makes a limit is infinite
          */
         [[nodiscard]] auto searchLimits(const std::vector<int>& limitDims,
             const std::vector<double>& x) const -> std::pair<std::vector<int>, bool>
@@ -967,6 +986,7 @@ namespace kden {
             {
                 if (std::isnan(x[d])) { continue; } // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 limits[d] = limitDims[d]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+                checkLimitFinite(x[d], limits[d], "KDTree::neighbors"); // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 any = any || limits[d] != 0; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             }
             return {std::move(limits), any};

@@ -265,7 +265,7 @@ ValueError
     are not positive definite, or every point's conditional weight
     underflows to zero; if errDims or errCov is invalid, as for pdf();
     or if limitDims has the wrong shape or a value other than -1, 0, or
-    +1.
+    +1, or makes an infinite value of x0 a limit.
 TypeError
     If limitDims is not None or an array_like of integers.
 

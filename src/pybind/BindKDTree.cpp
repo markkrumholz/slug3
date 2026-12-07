@@ -237,7 +237,8 @@ ValueError
     bandwidth was reduced for a different pattern of NaNs; if nNeighbor
     is negative or a sequence of the wrong length; if errDims or
     errCov is invalid (as for KernelDensity.pdf()); or if limitDims has
-    the wrong shape or a value other than -1, 0, or +1.
+    the wrong shape or a value other than -1, 0, or +1, or makes an
+    infinite value of x a limit.
 TypeError
     If limitDims is not None or an array_like of integers.
 

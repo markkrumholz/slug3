@@ -1449,15 +1449,26 @@ inline auto testConditionalLimits() -> int
         if (thrown != 4) { fail("only " + std::to_string(thrown) + " of 4 batches with the wrong number of limits threw"); }
     }
 
-    // Invalid limitDims: the wrong length, or a value other than -1, 0, +1
+    // Invalid limitDims: the wrong length, a value other than -1, 0, +1,
+    // or a limit at an infinite value (but an infinite value that is not
+    // a limit is allowed)
     {
         const std::vector<double> x0{0.4, nan, -0.3, nan};
+        const double inf = std::numeric_limits<double>::infinity();
+        const std::vector<double> xInf{-inf, nan, -0.3, nan};
         int thrown = 0;
         try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {-1, 0, 1}); } catch (const std::invalid_argument&) { ++thrown; }
         try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {-1, 0, 1, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
         try { (void)kde.conditional(x0, {}, 0.0, bw, 16, {2, 0, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
         try { (void)kde.conditionalSample(x0, {}, 0.0, bw, {0, -2, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
-        if (thrown != 4) { fail("only " + std::to_string(thrown) + " of 4 invalid limitDims threw"); }
+        try { (void)kde.conditional(xInf, {}, 0.0, bw, 16, {-1, 0, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
+        try { (void)kde.conditionalSample(xInf, {}, 0.0, bw, {1, 0, 0, 0}); } catch (const std::invalid_argument&) { ++thrown; }
+        if (thrown != 6) { fail("only " + std::to_string(thrown) + " of 6 invalid limitDims threw"); }
+        // (An exact infinite value leaves every point zero weight, so
+        // this throws domain_error; the limits themselves are valid)
+        try { (void)kde.conditionalSample(xInf, {}, 0.0, bw, {0, 0, 1, 0}); }
+        catch (const std::invalid_argument&) { fail("a limit beside an infinite value that is not one was rejected"); }
+        catch (const std::domain_error&) {} // NOLINT(bugprone-empty-catch)
     }
     return failures;
 }

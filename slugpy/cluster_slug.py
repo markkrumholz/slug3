@@ -1154,7 +1154,8 @@ class cluster_slug(slug_reader):
             the bands' photometric systems; if loLims or upLims cannot be
             broadcast to the shape of x0; or as for add_filterset() and
             KDE.conditional() (e.g. an entry is marked as both a lower
-            and an upper limit, or is marked as a limit but is NaN).
+            and an upper limit, or is marked as a limit but is not
+            finite).
 
         Notes
         -----
@@ -1253,8 +1254,8 @@ class cluster_slug(slug_reader):
         return kde.conditional_sample(points, massTol, marginalDims, bandwidth=bandwidth, loLims=lo, upLims=up)
 
     def neighbors(self, x0: Any, nNeighbor: Any, filterset: list[str] | None = None,
-                  errors: Any = None, cov: Any = None, loLims: Any = None, upLims: Any = None,
-                  norm: str = "bandwidth") -> tuple[np.ndarray | u.Quantity, np.ndarray]:
+                  errors: Any = None, cov: Any = None, norm: str = "bandwidth",
+                  loLims: Any = None, upLims: Any = None) -> tuple[np.ndarray | u.Quantity, np.ndarray]:
         """
         Find the library clusters nearest to one or more points.
 
@@ -1281,15 +1282,6 @@ class cluster_slug(slug_reader):
             for norm "Euclidean", they are ignored.
         cov : array_like or astropy.units.Quantity, optional
             As for conditional().
-        loLims : bool array_like, broadcastable to the shape of x0, optional
-            As for conditional() (default: none): entries of x0 that are
-            lower limits rather than exact values, e.g. for a band in
-            magnitudes, a non-detection. A library cluster on the allowed
-            side of a limit counts as matching it exactly in that
-            dimension, while one on the other side is as far as from an
-            exact value; this holds for every norm.
-        upLims : bool array_like, broadcastable to the shape of x0, optional
-            As loLims, for upper limits; no entry may be marked in both.
         norm : str, optional
             The metric in which to measure distance (case-insensitive):
 
@@ -1312,6 +1304,15 @@ class cluster_slug(slug_reader):
               the units the estimate stores each dimension in (mag or dex
               for the bands), which shows the absolute level of
               disagreement.
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none): entries of x0 that are
+            lower limits rather than exact values, e.g. for a band in
+            magnitudes, a non-detection. A library cluster on the allowed
+            side of a limit counts as matching it exactly in that
+            dimension, while one on the other side is as far as from an
+            exact value; this holds for every norm.
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As loLims, for upper limits; no entry may be marked in both.
 
         Returns
         -------

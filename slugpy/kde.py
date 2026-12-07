@@ -421,7 +421,7 @@ class KDE:
         ValueError
             If a mask cannot be broadcast to the shape of x0, an entry is
             marked as both a lower and an upper limit, or an entry marked
-            as a limit is NaN in x0.
+            as a limit is not finite (NaN or infinite) in x0.
         """
         if loLims is None and upLims is None:
             return None
@@ -435,9 +435,11 @@ class KDE:
         both = np.argwhere(lo & up)
         if both.size > 0:
             raise ValueError(f"x0 entry {tuple(int(i) for i in both[0])} is marked as both a lower and an upper limit")
-        nan = np.argwhere((lo | up) & np.isnan(x0))
-        if nan.size > 0:
-            raise ValueError(f"x0 entry {tuple(int(i) for i in nan[0])} is marked as a limit but is NaN")
+        # A limit at an infinite value would clamp points to infinity, and
+        # so give NaN offsets
+        bad = np.argwhere((lo | up) & ~np.isfinite(x0))
+        if bad.size > 0:
+            raise ValueError(f"x0 entry {tuple(int(i) for i in bad[0])} is marked as a limit but is not finite")
         if not (lo.any() or up.any()):
             return None
         return up.astype(np.int64) - lo.astype(np.int64)
@@ -653,8 +655,8 @@ class KDE:
         ValueError
             If errDims names a dimension not in names, or holds a
             negative index; if loLims or upLims cannot be broadcast to
-            the shape of x, marks an entry that is NaN in x, or both
-            mark the same entry; or as for KernelDensity.neighbors().
+            the shape of x, marks an entry that is not finite in x, or
+            both mark the same entry; or as for KernelDensity.neighbors().
         TypeError
             If errDims is not a list of int or str, or loLims or upLims
             is not boolean.
@@ -791,8 +793,8 @@ class KDE:
         ValueError
             If marginalDims or errDims names a dimension not in names, or
             holds a negative index; if loLims or upLims cannot be
-            broadcast to the shape of x0, marks an entry that is NaN in
-            x0, or both mark the same entry; or as for
+            broadcast to the shape of x0, marks an entry that is not
+            finite in x0, or both mark the same entry; or as for
             KernelDensity.conditional().
         TypeError
             If marginalDims or errDims is not a list of int or str, or

@@ -364,12 +364,14 @@ def test_neighbors_limits() -> None:
     # Bad masks
     with pytest.raises(ValueError, match="marked as both"):
         kde.neighbors(q[0], 3, loLims=lo[0], upLims=lo[0])
-    with pytest.raises(ValueError, match=r"entry \(2, 1\) is marked as a limit but is NaN"):
+    with pytest.raises(ValueError, match=r"entry \(2, 1\) is marked as a limit but is not finite"):
         kde.neighbors(q, 3, loLims=[False, True, False])
     with pytest.raises(ValueError, match="upLims has shape"):
         kde.neighbors(q, 3, upLims=lo[:2])
     with pytest.raises(TypeError, match="loLims must be a boolean array"):
         kde.neighbors(q, 3, loLims=[1, 0, 0])
+    with pytest.raises(ValueError, match=r"entry \(2,\) is marked as a limit but is not finite"):
+        kde.neighbors(np.array([0.1, 0.2, -np.inf]), 3, loLims=[False, False, True])
 
 
 def test_percentile() -> None:
@@ -645,10 +647,12 @@ def test_conditional_limits_errors() -> None:
     for method in [kde.conditional, kde.conditional_sample]:
         with pytest.raises(ValueError, match=r"entry \(0,\) is marked as both"):
             method(x0, loLims=lo, upLims=lo)
-        with pytest.raises(ValueError, match=r"entry \(1,\) is marked as a limit but is NaN"):
+        with pytest.raises(ValueError, match=r"entry \(1,\) is marked as a limit but is not finite"):
             method(x0, upLims=[False, True, False, False])
-        with pytest.raises(ValueError, match=r"entry \(2, 0\) is marked as a limit but is NaN"):
+        with pytest.raises(ValueError, match=r"entry \(2, 0\) is marked as a limit but is not finite"):
             method(xb, loLims=lo)  # broadcast to a row with NaN there
+        with pytest.raises(ValueError, match=r"entry \(0,\) is marked as a limit but is not finite"):
+            method(np.array([np.inf, np.nan, 0.9, np.nan]), upLims=lo)
         with pytest.raises(ValueError, match="loLims has shape"):
             method(x0, loLims=lo[:3])
         with pytest.raises(ValueError, match="upLims has shape"):
