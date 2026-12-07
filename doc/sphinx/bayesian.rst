@@ -49,12 +49,20 @@ PDF of physical properties conditional on the observed photometric properties as
 
 where :math:`\mathcal{N}` is a normalization factor chosen to enforce that the conditional
 PDF over physical properties has unit integral. This gives us a way to infer physical
-properties from a set of photometric properties.
+properties from a set of photometric properties. In the case where one or more of the
+photometric properties are not measured, but an upper or lower limit is available, we
+simply replace the :math:`\delta` function in the integral with a Heaviside step function
+over the dimensions where we have only limits; for example if we have detections in
+the first :math:`N` photometric bands, :math:`\boldsymbol{\Theta}_\mathrm{phot,det}` and
+lower limits on the next :math:`M` bands, :math:`\boldsymbol{\Theta}_\mathrm{phot,lim}`,
+then we can write the PDF of physical properties as
+
+.. math:: p_\mathrm{phys}(\boldsymbol{\Theta}_\mathrm{phys} \mid \boldsymbol{\Theta}_\mathrm{phot,det}, \boldsymbol{\Theta}_\mathrm{phot,lim}) = \mathcal{N} \int p(\boldsymbol{\Theta}) \delta(\Theta_{\mathrm{phot},1} - \Theta_{\mathrm{phot,det},1}) \ldots \delta(\Theta_{\mathrm{phot},N} - \Theta_{\mathrm{phot,det},N}) H(\Theta_{\mathrm{phot},N+1} - \Theta_{\mathrm{phot,lim},N+1}) \ldots H(\Theta_{\mathrm{phot},N+M} - \Theta_{\mathrm{phot,lim},N+M}) \, \mathrm{d}\boldsymbol{\Theta}_\mathrm{phot}
 
 The principal challenge then becomes how to construct the continuous joint physical-photometric
 PDF :math:`p(\boldsymbol{\Theta})` from the samples provided by a SLUG simulation, and how to
 use that estimate to compute the integrals required to return the conditional PDF 
-:math:`p_\mathrm{phys}(\boldsymbol{\Theta}_\mathrm{phys} \mid \boldsymbol{\Theta}_\mathrm{phot,obs})`,
+:math:`p_\mathrm{phys}(\boldsymbol{\Theta}_\mathrm{phys} \mid \boldsymbol{\Theta}_\mathrm{phot,det}, \boldsymbol{\Theta}_\mathrm{phot,lim})`,
 in a computationally tractable manner.
 
 .. _ssec-bayesian-kernel-density:
@@ -90,18 +98,92 @@ properties matching those of cluster :math:`i` in the library, and :math:`p_{\ma
 is the probability density for that set of properties evaluated using the PDFs provided
 when SLUG was run to create the library of simulation outputs.
 
-This functional form has four main advantages. First, it allows :math:`p(\boldsymbol{\Theta})`
-to be evaluated to high accuracy in order :math:`\ln N` time using a tree-based divide-and-conquer
-strategy (after an initial, one-time order :math:`N\ln N` operation to construct a tree).
+For this functional form, integrals of the form
+:math:`\int p(\boldsymbol{\Theta}) \delta(\boldsymbol{\Theta}_\mathrm{phot} - \boldsymbol{\Theta}_\mathrm{phot,obs}) \, \mathrm{d}\boldsymbol{\Theta}_\mathrm{phot}`
+can be evaluated analytically, and the result is another kernel density estimate of the
+same form, but over the physical dimensions only. In particular, if we have a set of
+photometric observations :math:`\boldsymbol{\Theta}_\mathrm{phot,obs}`, we can write the
+conditional PDF of the physical properties as
 
-Second, for this functional form, integrals of the form
-:math:`\int p(\boldsymbol{\Theta}) \delta(\boldsymbol{\Theta}_\mathrm{phot} - \boldsymbol{\Theta}_\mathrm{phot,obs}) \, \mathrm{d}\boldsymbol{\Theta}_\mathrm{phot}`,
-as required to compute the conditional PDF of physical properties given photometric observations,
-can also be evaluated in order :math:`\ln N` time using the same tree-based techniques. The
-outcome of such an integral is another kernel density estimate of the same form given by the
-equation above, simply over the physical dimensions only.
+.. math:: p_\mathrm{phys}(\boldsymbol{\Theta}_\mathrm{phys} \mid \boldsymbol{\Theta}_\mathrm{phot,obs}) = \frac{\mathcal{N}_{\mathbb{G}_\mathrm{phys,phys}}}{\sum_{i=1}^N w_i'} \sum_{i=1}^{N} w_i' \exp\left[-\left(\boldsymbol{\Theta}_\mathrm{phys} - \boldsymbol{\Theta}_{i,\mathrm{phys}}'\right)^\mathrm{T} \mathbb{G}_\mathrm{phys,phys} \left(\boldsymbol{\Theta}_\mathrm{phys} - \boldsymbol{\Theta}_{i,\mathrm{phys}}'\right)\right].
 
-Third, if the observed photometry :math:`\boldsymbol{\Theta}_\mathrm{phot,obs}` has Gaussian
+To define the quantities appearing in this expression, we first partition the kernel matrix
+:math:`\mathbb{G}` into blocks corresponding to the physical and photometric dimensions,
+
+.. math:: \mathbb{G} = \left(\begin{array}{cc} \mathbb{G}_\mathrm{phys,phys} & \mathbb{G}_\mathrm{phys,phot} \\ \mathbb{G}_\mathrm{phot,phys} & \mathbb{G}_\mathrm{phot,phot} \end{array}\right),
+
+where :math:`\mathbb{G}_\mathrm{phot,phys} = \mathbb{G}_\mathrm{phys,phot}^\mathrm{T}` since
+:math:`\mathbb{G}` is symmetric, and we define the matrices
+
+.. math:: \mathbb{K} = \mathbb{G}_\mathrm{phys,phys}^{-1} \mathbb{G}_\mathrm{phys,phot}
+
+.. math:: \mathbb{S} = \mathbb{G}_\mathrm{phot,phot} - \mathbb{G}_\mathrm{phot,phys} \mathbb{G}_\mathrm{phys,phys}^{-1} \mathbb{G}_\mathrm{phys,phot}.
+
+Here :math:`\mathbb{S}` is the Schur complement of :math:`\mathbb{G}_\mathrm{phys,phys}` in
+:math:`\mathbb{G}`. Similarly, we split the difference vector for trial :math:`i` into its
+photometric and physical parts,
+
+.. math:: \mathbf{a}_i = \boldsymbol{\Theta}_\mathrm{phot,obs} - \boldsymbol{\Theta}_{i,\mathrm{phot}}
+
+.. math:: \mathbf{b}_i = \boldsymbol{\Theta}_\mathrm{phys} - \boldsymbol{\Theta}_{i,\mathrm{phys}}.
+
+At :math:`\boldsymbol{\Theta}_\mathrm{phot} = \boldsymbol{\Theta}_\mathrm{phot,obs}`,
+:math:`\mathbf{a}_i` and :math:`\mathbf{b}_i` are the photometric and physical parts of
+:math:`\mathbf{d}_i`. Completing the square in :math:`\mathbf{b}_i` then gives
+
+.. math:: \mathbf{d}_i^\mathrm{T} \mathbb{G} \mathbf{d}_i = \left(\mathbf{b}_i + \mathbb{K} \mathbf{a}_i\right)^\mathrm{T} \mathbb{G}_\mathrm{phys,phys} \left(\mathbf{b}_i + \mathbb{K} \mathbf{a}_i\right) + \mathbf{a}_i^\mathrm{T} \mathbb{S} \mathbf{a}_i.
+
+The first term depends on :math:`\boldsymbol{\Theta}_\mathrm{phys}`, and the second does not.
+Consequently, the conditional PDF is a sum of Gaussian kernels in the physical dimensions alone,
+with kernel matrix :math:`\mathbb{G}_\mathrm{phys,phys}`. The kernel centers are shifted to
+
+.. math:: \boldsymbol{\Theta}_{i,\mathrm{phys}}' = \boldsymbol{\Theta}_{i,\mathrm{phys}} - \mathbb{K} \mathbf{a}_i,
+
+and the weights are modified to
+
+.. math:: w_i' = w_i \exp\left(-\mathbf{a}_i^\mathrm{T} \mathbb{S} \mathbf{a}_i\right).
+
+The normalization constant :math:`\mathcal{N}_{\mathbb{G}_\mathrm{phys,phys}}` is defined in the
+same way as :math:`\mathcal{N}_\mathbb{G}`, but with :math:`\mathbb{G}_\mathrm{phys,phys}` in
+place of :math:`\mathbb{G}` and the integral taken over the physical dimensions only. The
+factor :math:`1/\sum_i w_i'` plays the role of :math:`\mathcal{N}` in the general expression for
+the conditional PDF above.
+
+In the case where some of the photometric quantities available are only upper or lower limits,
+and thus we have Heaviside step functions in place of :math:`\delta` functions in the integral,
+the result is not exactly a kernel density estimate of the same form, since the integral of a
+Gaussian kernel against a Heaviside step function gives an error function rather than another
+Gaussian; however, it can be approximated as a Gaussian KDE to reasonable accuracy. SLUG
+approximates the error function of the trial's offset from the limit by a one-sided Gaussian:
+unity for trials on the allowed side of the limit, falling off as the kernel itself on the
+other side. Compared to the exact result, this approximation doubles the weight of trial points
+exactly at the limit. On the allowed side the excess vanishes within about one kernel width. On
+the forbidden side both weights fall off as Gaussians, but the approximation remains larger by a
+factor that grows roughly linearly with distance from the limit (about 5 at one kernel width).
+The absolute difference never exceeds about 60% of the kernel's peak weight, and becomes negligible
+beyond about two kernel widths. In terms of the quantities defined
+above, this approximation is implemented by breaking up :math:`\mathbf{a}_i` above into its
+detected and limit parts, with the detected part defined as above, and the limit part defined
+for lower limits as
+
+.. math:: \mathbf{a}_{i,\mathrm{lim}} = \max(0, \boldsymbol{\Theta}_\mathrm{phot,lim} - \boldsymbol{\Theta}_{i,\mathrm{phot,lim}})
+
+where :math:`\boldsymbol{\Theta}_{i,\mathrm{phot,lim}}` is the vector of photometric properties
+for trial :math:`i` in the bands where we have only limits, and the maximum is taken element-wise.
+The expression for upper limits is the same, with the maximum replaced by a minimum. This
+new :math:`\mathbf{a}`, including both the detected and limit parts, is then used in the
+expressions above.
+
+The Gaussian kernel density estimate described above has three main advantages. First, it
+allows :math:`p(\boldsymbol{\Theta})` to be evaluated to high accuracy in order
+:math:`\ln N` time using a tree-based divide-and-conquer strategy (after an initial,
+one-time order :math:`N\ln N` operation to construct a tree). The conditional PDF can also
+be constructed in order :math:`\ln N` time using a similar divide-and-conquer strategy,
+yielding a conditional PDF that is also a kernel density estimate and can therefore again
+be evaluated in order :math:`\ln N` time.
+
+Second, if the observed photometric values :math:`\boldsymbol{\Theta}_\mathrm{phot,obs}` (or the
+limits :math:`\boldsymbol{\Theta}_\mathrm{phot,lim}`) have Gaussian
 uncertainties described by a covariance matrix :math:`\boldsymbol{\Sigma}`, the conditional probability
 may be obtained by convolving the expression 
 :math:`p_\mathrm{phys}(\boldsymbol{\Theta}_\mathrm{phys} \mid \boldsymbol{\Theta}_\mathrm{phot,obs})`
@@ -111,7 +193,7 @@ with a new bandwidth :math:`\mathbb{G}'` generated by the standard rule for conv
 of Gaussians; consequently, marginalization over an uncertainty distribution is only
 marginally more expensive than calculation of the case where the observations are exact.
 
-Fourth, the weights can be altered in-place, allowing the set of adopted prior probabilities
+Third, the weights can be altered in-place, allowing the set of adopted prior probabilities
 to be changed without needing to rebuild the full tree or (even worse) run a new simulation.
 Thus the cost of changing the priors is simply one order :math:`N` step to replace the
 priors and then another :math:`\ln N` step per evaluation of the full or conditional PDF.

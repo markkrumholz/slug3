@@ -83,7 +83,7 @@ The basic steps required to perform inference are as follows:
    ``phot`` must be absolute magnitudes, not apparent ones. **Important note on limits:** lower
    and upper limits use the same units as the photometry, which means that non-detections that
    set upper limits on the flux must be described as *lower limits* on the magnitude for filters
-   that use magnitude limits, and as *upper limits* on filters that use log luminosity units.
+   that use magnitude units, and as *upper limits* on filters that use log luminosity units.
 
 #. The ``KDE`` objects in results can be used to compute the full PDF of physical properties at any given set of physical parameters by doing
 
@@ -137,16 +137,18 @@ The basic steps required to perform inference are as follows:
 
    .. code-block:: python
 
-       dist, idx = cs.neighbors(phot, n, errors=photerr)
+       dist, idx = cs.neighbors(phot, n, errors=photerr, loLims=loLims, upLims=upLims)
 
    where ``n`` is the number of neighbors to find. As with ``conditional``, if more than one filter
    set is loaded, then the ``filterset`` keyword is also required to specify which filter set
    to use. The return values ``dist`` and ``idx`` are the distances and indices in the library
-   of the ``n`` nearest neighbors of the input cluster. Clusters that have at least a few neighbors
-   with distances :math:`<2` can be regarded as well-fit by the library, while clusters for which
-   the nearest neighbor has a distance :math:`\gtrsim 4` are probably not well-fit by the library. However,
-   there is no strict goodness of fit test for a single cluster with a probabilistic model, so
-   this is only a rule of thumb.
+   of the ``n`` nearest neighbors of the input cluster; for the purposes of finding neighbors,
+   photometric limits are handled by treating library clusters on the allowed side of the limit
+   as contributing zero to the distance in that band. Clusters that have at least a few neighbors with
+   distances :math:`<2` can be regarded as well-fit by the library, while clusters for which
+   the nearest neighbor has a distance :math:`\gtrsim 4` are probably not well-fit by the
+   library. However, there is no strict goodness of fit test for a single cluster with a
+   probabilistic model, so this is only a rule of thumb.
 
 This is only a partial list of the capabilities of ``cluster_slug``; see :ref:`sec-slugpy-full` for
 full documentation of all its methods and properties.
@@ -332,11 +334,13 @@ uncertainties and the chosen bandwidth. To judge this, ``cluster_slug`` provides
 
 .. code-block:: python
 
-    dist, idx = cs.neighbors(phot, n, errors=photerr)
+    dist, idx = cs.neighbors(phot, n, errors=photerr, loLims=loLims, upLims=upLims)
 
-where ``n`` is the number of neighbors to find and ``phot`` and ``photerr`` are the photometry
-and photometric errors, as in the :ref:`directions <sec-cluster-slug-quickstart>` above. This
-will return the distances ``dist`` and indices in the library ``idx`` of the ``n`` clusters
+where ``n`` is the number of neighbors to find, ``phot`` and ``photerr`` are the photometry
+and photometric errors, and ``loLims`` and ``upLims`` specify which photometric values are
+actual measurements and which are lower / upper limits, as in the
+:ref:`directions <sec-cluster-slug-quickstart>` above. This will return the distances
+``dist`` and indices in the library ``idx`` of the ``n`` clusters
 that are closest to the input photometry, where closest is judged using the distance metric
 defined by the kernel. For a good choice of bandwidth, most observed clusters should have
 at least a few neighbors for which ``dist`` is below 2. If this is not the case, you should
