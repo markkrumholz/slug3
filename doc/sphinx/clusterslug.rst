@@ -76,7 +76,7 @@ The basic steps required to perform inference are as follows:
    ``(M,nfilter)``, in which case the function will return a list of ``KDE`` objects of
    length ``M``, one per row of ``phot``; these will be computed in parallel. The ``loLims`` and
    ``upLims`` arrays can also be of shape ``(nfilter,)``, in which case they will be broadcast
-   to all rows, i.e., every measurement in a given filter will be treated as a limit. The input
+   to all rows, i.e., every row uses the same flags for a given filter. The input
    ``phot`` and ``photerr`` must be in the same photometric system as used in the library; use
    ``phot_convert`` (:ref:`sec-slugpy`) if necessary to convert observations into the
    photometric system used in the library. For photometric systems using magnitudes, the input
@@ -144,7 +144,9 @@ The basic steps required to perform inference are as follows:
    to use. The return values ``dist`` and ``idx`` are the distances and indices in the library
    of the ``n`` nearest neighbors of the input cluster; for the purposes of finding neighbors,
    photometric limits are handled by treating library clusters on the allowed side of the limit
-   as contributing zero to the distance in that band. Clusters that have at least a few neighbors with
+   as contributing zero to the distance in that band. The distance is averaged over the bands
+   with measurements only, so that satisfied limits do not lower it, and at least one band must
+   be a measurement rather than a limit. Clusters that have at least a few neighbors with
    distances :math:`<2` can be regarded as well-fit by the library, while clusters for which
    the nearest neighbor has a distance :math:`\gtrsim 4` are probably not well-fit by the
    library. However, there is no strict goodness of fit test for a single cluster with a
