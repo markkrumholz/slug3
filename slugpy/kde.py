@@ -603,7 +603,8 @@ class KDE:
         return self._kde.pdf(x, relTol, absTol, bw, self._dim_list(errDims, "errDims"), errCov)
 
     def neighbors(self, x: Any, nNeighbor: Any, bandwidth: Bandwidth | list[Bandwidth] | None = None,
-                  errDims: Sequence[int | str] | None = None, errCov: Any = None) -> tuple[np.ndarray, np.ndarray]:
+                  errDims: Sequence[int | str] | None = None, errCov: Any = None,
+                  loLims: Any = None, upLims: Any = None) -> tuple[np.ndarray, np.ndarray]:
         """
         Find the nearest neighbors of one or more points among the estimate's points.
 
@@ -628,6 +629,14 @@ class KDE:
         errCov : array_like of float, shape (nErr, nErr) or (M, nErr, nErr), optional
             Covariance matrices of the measurement errors in errDims, as
             for pdf(): each point's metric is convolved with its errors.
+        loLims : bool array_like, broadcastable to the shape of x, optional
+            True for each entry of x that is a lower limit on that
+            dimension, rather than an exact value (default: none), as for
+            conditional(); e.g. shape (nDim,) marks the same dimensions
+            for every point of a batch. Any entry marked must be finite
+            in x. A limit may also have measurement errors (see errDims).
+        upLims : bool array_like, broadcastable to the shape of x, optional
+            As loLims, for upper limits; no entry may be marked in both.
 
         Returns
         -------
@@ -636,24 +645,37 @@ class KDE:
             first, with k the most neighbors found for any point; a
             point for which fewer were found is padded with -1.
         dist2 : numpy.ndarray of float, shape (k,) or (M, k)
-            Their squared distances in the metric, padded with NaN.
+            Their squared distances in the metric (with limits, to the
+            points as clamped; see Notes), padded with NaN.
 
         Raises
         ------
         ValueError
             If errDims names a dimension not in names, or holds a
-            negative index; or as for KernelDensity.neighbors().
+            negative index; if loLims or upLims cannot be broadcast to
+            the shape of x, marks an entry that is NaN in x, or both
+            mark the same entry; or as for KernelDensity.neighbors().
         TypeError
-            If errDims is not a list of int or str.
+            If errDims is not a list of int or str, or loLims or upLims
+            is not boolean.
 
         Notes
         -----
+        A limit replaces each data point's coordinate p in that
+        dimension by min(p, x) for a lower limit, or max(p, x) for an
+        upper limit, before measuring its distance from x, as
+        conditional() does: a point on the allowed side of the limit is
+        as near as if it matched x exactly in that dimension, while one
+        on the other side is as far as from an exact value.
+
         An exact search; several points are searched around in parallel,
         one per thread at a time, without the GIL.
         """
         bw = self._current_bandwidth() if bandwidth is None else bandwidth
         nn = nNeighbor.tolist() if isinstance(nNeighbor, np.ndarray) else nNeighbor
-        idx, dist2 = self._kde.neighbors(x, nn, bw, self._dim_list(errDims, "errDims"), errCov)
+        xarr = np.asarray(x, dtype=float)
+        idx, dist2 = self._kde.neighbors(xarr, nn, bw, self._dim_list(errDims, "errDims"), errCov,
+                                         limitDims=self._limit_dims(xarr, loLims, upLims, []))
         return np.asarray(idx), np.asarray(dist2)
 
     def percentile(self, dim: int | str, pct: Any, relTol: float = 1e-2, absTol: float = 1e-8,

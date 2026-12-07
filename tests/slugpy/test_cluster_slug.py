@@ -929,6 +929,70 @@ def test_neighbors() -> None:
             lib.neighbors(phot, 3, norm=bad_norm)  # pyright: ignore[reportArgumentType]
 
 
+def test_neighbors_limits() -> None:
+    """neighbors() takes loLims/upLims as conditional() does, measuring distances to clamped library clusters."""
+    filters = ["HST.WFC3_UVIS1.F555W", "HST.WFC3_UVIS1.F814W"]
+    lib = cluster_slug(str(LIBRARY), filtersets=filters)
+    kde = lib.kdes[tuple(filters)]
+    phot = kde.dataset[[3, 40, 700], :2] + np.array([0.02, -0.03])
+    m_phot = np.linalg.inv(np.linalg.inv(kde.h2Inv)[:2, :2])
+    root2 = np.sqrt(2.0)
+    # A non-detection in F555W (a lower limit on the magnitude) for the
+    # first two clusters, an upper limit in F814W for the third
+    lo = np.array([[True, False], [True, False], [False, False]])
+    up = np.array([[False, False], [False, False], [False, True]])
+
+    def clamped(i: int) -> np.ndarray:
+        c = kde.dataset[:, :2].copy()
+        c[:, lo[i]] = np.minimum(c[:, lo[i]], phot[i, lo[i]])
+        c[:, up[i]] = np.maximum(c[:, up[i]], phot[i, up[i]])
+        return c
+
+    # Every norm measures the distance to the clamped clusters
+    errors = np.array([[0.1, 0.2], [0.3, 0.1], [0.05, 0.05]])
+    dist_b, rows_b = lib.neighbors(phot, 4, loLims=lo, upLims=up)
+    dist_err, rows_err = lib.neighbors(phot, 4, errors=errors, loLims=lo, upLims=up)
+    dist_x, rows_x = lib.neighbors(phot, 4, errors=errors, norm="errors", loLims=lo, upLims=up)
+    dist_e, rows_e = lib.neighbors(phot, 4, norm="Euclidean", loLims=lo, upLims=up)
+    assert isinstance(dist_e, u.Quantity)
+    dist_e_mag = cast(u.Quantity, dist_e).to_value(u.mag)
+    for i in range(3):
+        m_conv = np.linalg.inv(np.linalg.inv(m_phot) + 2.0 * np.diag(errors[i] ** 2))
+        for dist, rows, m in [(dist_b, rows_b, m_phot), (dist_err, rows_err, m_conv),
+                              (dist_x, rows_x, np.diag(errors[i] ** -2.0)), (dist_e_mag, rows_e, np.eye(2))]:
+            want_d, want_i = _brute_neighbors(clamped(i), phot[i], m, 4)
+            assert np.allclose(np.asarray(dist)[i], want_d / root2, rtol=1e-10)
+            assert np.array_equal(rows[i], kde.aux[want_i])
+    # Limits make a difference here
+    assert not np.allclose(dist_b[0], np.asarray(lib.neighbors(phot, 4)[0])[0])
+
+    # Masks over the bands for photometry alone, or over every
+    # dimension for full points, give the same result; one mask of
+    # shape (nband,) applies to every point
+    padded = np.concatenate([phot, np.full((3, 4), np.nan)], axis=1)
+    pad = np.zeros((3, 4), dtype=bool)
+    dist_f, rows_f = lib.neighbors(padded, 4, loLims=np.concatenate([lo, pad], axis=1),
+                                   upLims=np.concatenate([up, pad], axis=1))
+    assert np.array_equal(dist_f, dist_b) and np.array_equal(rows_f, rows_b)
+    shared_d, shared_rows = lib.neighbors(phot, 4, loLims=lo[0])
+    alone_d, alone_rows = lib.neighbors(phot[2], 4, loLims=np.array([True, False]))
+    assert np.array_equal(np.asarray(shared_d)[2], alone_d) and np.array_equal(shared_rows[2], alone_rows)
+
+    # Lower limits brighter than every library cluster: every cluster
+    # matches them, so the nearest are at distance zero
+    bright = kde.dataset[:, :2].min(axis=0) - 1.0
+    dist_z, _ = lib.neighbors(bright, 10, loLims=True)
+    assert np.array_equal(np.asarray(dist_z), np.zeros(10))
+
+    # Bad masks
+    with pytest.raises(ValueError, match="loLims has shape"):
+        lib.neighbors(phot[0], 3, loLims=np.zeros(6, dtype=bool))
+    with pytest.raises(ValueError, match="both a lower and an upper limit"):
+        lib.neighbors(phot, 3, loLims=lo, upLims=lo)
+    with pytest.raises(TypeError, match="upLims must be a boolean array"):
+        lib.neighbors(phot, 3, upLims=[0, 1])
+
+
 def test_neighbors_distance_units() -> None:
     """With the Euclidean metric, distances are in dex for bands stored as log10, and unitless for a mix."""
     lib = cluster_slug(str(LIBRARY), filtersets=[["Lbol"], ["HST.WFC3_UVIS1.F555W", "Lbol"]])

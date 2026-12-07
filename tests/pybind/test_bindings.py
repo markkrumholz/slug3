@@ -4990,6 +4990,72 @@ def test_conditional_limits():
     with pytest.raises(ValueError, match="limitDims"):
         kde.conditionalSample(empty, limitDims=[2, 0, 0, 0])
 
+
+def test_neighbors_limits():
+    """neighbors() with limitDims measures distances to points clamped to the limits, matching brute force."""
+    nan = np.nan
+    x, w = make_kde_points(1200, 4, 29)
+    m = kde_test_metric(4)
+    bw = slug.Bandwidth(m)
+    tree = slug.KDTree(x)
+    kde = slug.KernelDensity(x.copy(), w, leafSize=8)
+
+    def brute(pts, qi, lim, mm, k):
+        spec = ~np.isnan(qi)
+        c = pts.copy()
+        for d in np.flatnonzero(spec):
+            if lim[d] < 0:
+                c[:, d] = np.minimum(c[:, d], qi[d])
+            elif lim[d] > 0:
+                c[:, d] = np.maximum(c[:, d], qi[d])
+        mr = np.linalg.inv(np.linalg.inv(mm)[np.ix_(spec, spec)])
+        dd = c[:, spec] - qi[spec]
+        return np.sort(np.einsum("ij,jk,ik->i", dd, mr, dd))[:k]
+
+    rng = np.random.default_rng(30)
+    q = rng.standard_normal((6, 4))
+    q[3, 1] = nan
+    lims = np.array([[-1, 0, 1, 0], [1, 1, 0, -1], [0, 0, 0, 0], [-1, 1, -1, 1], [-1, -1, -1, -1], [0, 0, 1, 0]])
+    for obj, pts in ((tree, tree.x), (kde, kde.x)):
+        for i in range(6):
+            _, d2 = obj.neighbors(q[i], 9, bw, limitDims=lims[i])
+            assert np.allclose(d2, brute(pts, q[i], lims[i], m, 9), rtol=1e-12, atol=1e-14)
+        # A batch: one row of limits per point, or one shared by every point
+        _, d2 = obj.neighbors(q, 9, bw, limitDims=lims)
+        _, d2e = obj.neighbors(q, 9, limitDims=lims[0])
+        for i in range(6):
+            assert np.allclose(d2[i], brute(pts, q[i], lims[i], m, 9), rtol=1e-12, atol=1e-14)
+            assert np.allclose(d2e[i], brute(pts, q[i], lims[0], np.eye(4), 9), rtol=1e-12, atol=1e-14)
+        # With errors: each point's metric is convolved, then the points clamped
+        cov = np.stack([0.02 * (i + 1) * np.eye(2) for i in range(6)])
+        q_err = q.copy()
+        q_err[3, 1] = 0.0
+        _, d2c = obj.neighbors(q_err, 5, bw, errDims=[0, 2], errCov=cov, limitDims=lims)
+        for i in range(6):
+            full = np.zeros((4, 4))
+            full[np.ix_([0, 2], [0, 2])] = cov[i]
+            _, alone = obj.neighbors(q_err[i], 5, bw.convolveCov(full), limitDims=lims[i])
+            assert np.allclose(d2c[i], alone, rtol=1e-10)
+        # Lower limits below every point make every distance zero
+        below = pts.min(axis=0) - 1.0
+        _, d2z = obj.neighbors(below, 25, bw, limitDims=[-1, -1, -1, -1])
+        assert np.array_equal(d2z, np.zeros(25))
+        # None and all zeros are the same as no limits; a limit on a NaN
+        # dimension has no effect
+        plain = obj.neighbors(q[3], 9, bw)
+        for lim in (None, [0, 0, 0, 0], [0, 1, 0, 0]):
+            same = obj.neighbors(q[3], 9, bw, limitDims=lim)
+            assert all(np.array_equal(a, b) for a, b in zip(plain, same, strict=True))
+        # Invalid limitDims
+        for bad in ([-1, 0, 1], [2, 0, 0, 0], np.zeros((3, 4), dtype=int)):
+            with pytest.raises(ValueError, match="limitDims"):
+                obj.neighbors(q[0], 3, bw, limitDims=bad)
+        with pytest.raises(ValueError, match="limitDims"):
+            obj.neighbors(q, 3, bw, limitDims=np.zeros((2, 4), dtype=int))
+        with pytest.raises(TypeError, match="limitDims"):
+            obj.neighbors(q[0], 3, bw, limitDims=[0.0, 1.0, 0.0, 0.0])
+
+
 def test_get_file_path(tmp_path, monkeypatch):
     """getFilePath searches the working directory, SLUG_DIR, and SLUG_DATA_PATH, in that order."""
     # Found relative to the working directory, and with a prefix in the source tree

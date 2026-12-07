@@ -1253,7 +1253,7 @@ class cluster_slug(slug_reader):
         return kde.conditional_sample(points, massTol, marginalDims, bandwidth=bandwidth, loLims=lo, upLims=up)
 
     def neighbors(self, x0: Any, nNeighbor: Any, filterset: list[str] | None = None,
-                  errors: Any = None, cov: Any = None,
+                  errors: Any = None, cov: Any = None, loLims: Any = None, upLims: Any = None,
                   norm: str = "bandwidth") -> tuple[np.ndarray | u.Quantity, np.ndarray]:
         """
         Find the library clusters nearest to one or more points.
@@ -1281,6 +1281,15 @@ class cluster_slug(slug_reader):
             for norm "Euclidean", they are ignored.
         cov : array_like or astropy.units.Quantity, optional
             As for conditional().
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none): entries of x0 that are
+            lower limits rather than exact values, e.g. for a band in
+            magnitudes, a non-detection. A library cluster on the allowed
+            side of a limit counts as matching it exactly in that
+            dimension, while one on the other side is as far as from an
+            exact value; this holds for every norm.
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As loLims, for upper limits; no entry may be marked in both.
         norm : str, optional
             The metric in which to measure distance (case-insensitive):
 
@@ -1326,7 +1335,8 @@ class cluster_slug(slug_reader):
         ------
         TypeError
             If nNeighbor is not an int or an array of ints, or norm is
-            not a str; or as for conditional().
+            not a str; or as for conditional() (e.g. loLims or upLims is
+            not boolean).
         ValueError
             If nNeighbor is not positive, or an array of the wrong size;
             if norm is not one of the values above; if norm is "errors"
@@ -1346,20 +1356,24 @@ class cluster_slug(slug_reader):
         n_points = 1 if points.ndim == 1 else points.shape[0]
         counts = _check_neighbor_counts(nNeighbor, n_points)
         metric = _check_norm(norm)
+        lo = self._full_limits(loLims, "loLims", x0, points)
+        up = self._full_limits(upLims, "upLims", x0, points)
         if metric == "errors":
             idx, dist2 = kde.neighbors(points, counts, bandwidth=self._error_metric(
-                filters, kde, points, self._phot_cov(filters, errors, cov)))
+                filters, kde, points, self._phot_cov(filters, errors, cov)), loLims=lo, upLims=up)
         elif metric == "euclidean":
             # The true Euclidean distance: errors and cov are ignored
-            idx, dist2 = kde.neighbors(points, counts, bandwidth=Bandwidth.identity(kde.nDim))
+            idx, dist2 = kde.neighbors(points, counts, bandwidth=Bandwidth.identity(kde.nDim), loLims=lo, upLims=up)
         else:
             base = Bandwidth(kde.h2Inv)
             bandwidth, per_point = self._phot_errors(filters, kde, errors, cov, n_points, base)
             if per_point is not None:
                 idx, dist2 = kde.neighbors(points, counts, bandwidth=base, errDims=list(range(len(filters))),
-                                           errCov=per_point[0] if points.ndim == 1 else per_point)
+                                           errCov=per_point[0] if points.ndim == 1 else per_point,
+                                           loLims=lo, upLims=up)
             else:
-                idx, dist2 = kde.neighbors(points, counts, bandwidth=base if bandwidth is None else bandwidth)
+                idx, dist2 = kde.neighbors(points, counts, bandwidth=base if bandwidth is None else bandwidth,
+                                           loLims=lo, upLims=up)
         rows = np.where(idx >= 0, kde.aux[np.maximum(idx, 0)], -1)
         # Distance per dimension the point specifies
         n_specified = np.sum(~np.isnan(points), axis=-1, keepdims=points.ndim > 1)
