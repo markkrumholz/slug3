@@ -1062,7 +1062,8 @@ class cluster_slug(slug_reader):
 
     def conditional(self, x0: Any, massTol: float = 1e-2, marginalDims: Sequence[int | str] | None = None,
                     leafSize: int = 16, filterset: list[str] | None = None,
-                    errors: Any = None, cov: Any = None) -> KDE | list[KDE]:
+                    errors: Any = None, cov: Any = None, loLims: Any = None,
+                    upLims: Any = None) -> KDE | list[KDE]:
         """
         Condition a filter set's kernel density estimate on observed photometry.
 
@@ -1110,6 +1111,20 @@ class cluster_slug(slug_reader):
             is (a filter set with both needs a plain array, since no
             single astropy unit describes it). May not be given with
             errors.
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            True for each entry of x0 that is a lower limit on that
+            dimension, rather than an exact value (default: none), as for
+            KDE.conditional(); e.g. shape (nband,) marks the same bands
+            for every point of a batch of photometry. Limits are on the
+            values as given, in the units the estimate stores, so a
+            non-detection in a band in magnitudes (an upper limit on the
+            flux) is a lower limit on the magnitude, while in a band
+            stored as log10 of a luminosity it is an upper limit. Entries
+            for dimensions in marginalDims are ignored; any other entry
+            marked must be finite in x0. A limit may also have errors
+            (see errors and cov).
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As loLims, for upper limits; no entry may be marked in both.
 
         Returns
         -------
@@ -1120,25 +1135,33 @@ class cluster_slug(slug_reader):
             of one per point for M points. If errors or cov is given, the
             estimate's kernel is first convolved with each point's errors
             (see Bandwidth.convolveCov()), so that the result is the
-            posterior given photometry with those errors.
+            posterior given photometry with those errors. With limits,
+            the marginal property is not a density in the limit
+            dimensions (see KDE.conditional()).
 
         Raises
         ------
         TypeError
             If filterset, errors, or cov has the wrong type; or as for
             KDE.conditional() (e.g. marginalDims is not a list of int or
-            str).
+            str, or loLims or upLims is not boolean).
         ValueError
             If filterset is None and kdes does not hold exactly one filter
             set; if x0 is not 1D or 2D with nband or nDim elements per
             point; if both errors and cov are given; if errors or cov has
             the wrong shape (including per-point errors for a different
             number of points), invalid values, or units that do not match
-            the bands' photometric systems; or as for add_filterset() and
-            KDE.conditional().
+            the bands' photometric systems; if loLims or upLims cannot be
+            broadcast to the shape of x0; or as for add_filterset() and
+            KDE.conditional() (e.g. an entry is marked as both a lower
+            and an upper limit, or is marked as a limit but is NaN).
 
         Notes
         -----
+        A limit counts every library cluster that satisfies it as though
+        it matched x0 exactly in that dimension, while one that violates
+        it is weighted as for an exact value (see KDE.conditional()).
+
         Several points are conditioned on in parallel, one per thread at
         a time (see KDE.conditional()), each with its own errors.
         """
@@ -1147,15 +1170,19 @@ class cluster_slug(slug_reader):
         points = self._full_points(x0, "x0", filters, kde)
         bandwidth, per_point = self._phot_errors(filters, kde, errors, cov,
                                                  1 if points.ndim == 1 else points.shape[0])
+        lo = self._full_limits(loLims, "loLims", x0, points)
+        up = self._full_limits(upLims, "upLims", x0, points)
         if per_point is not None:
             return kde.conditional(points, massTol, marginalDims, leafSize,
                                    errDims=list(range(len(filters))),
-                                   errCov=per_point[0] if points.ndim == 1 else per_point)
-        return kde.conditional(points, massTol, marginalDims, leafSize, bandwidth=bandwidth)
+                                   errCov=per_point[0] if points.ndim == 1 else per_point,
+                                   loLims=lo, upLims=up)
+        return kde.conditional(points, massTol, marginalDims, leafSize, bandwidth=bandwidth, loLims=lo, upLims=up)
 
     def conditional_sample(self, x0: Any, massTol: float = 1e-2, marginalDims: Sequence[int | str] | None = None,
                            filterset: list[str] | None = None, errors: Any = None,
-                           cov: Any = None) -> "tuple[np.ndarray, np.ndarray, np.ndarray] | list[tuple[np.ndarray, np.ndarray, np.ndarray]]":
+                           cov: Any = None, loLims: Any = None, upLims: Any = None,
+                           ) -> "tuple[np.ndarray, np.ndarray, np.ndarray] | list[tuple[np.ndarray, np.ndarray, np.ndarray]]":
         """
         Find the sample points, weights, and library rows of the posterior given photometry, without building it.
 
@@ -1184,6 +1211,10 @@ class cluster_slug(slug_reader):
             As for conditional().
         cov : array_like or astropy.units.Quantity, optional
             As for conditional().
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none).
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none).
 
         Returns
         -------
@@ -1204,19 +1235,22 @@ class cluster_slug(slug_reader):
 
         Notes
         -----
-        Several points are handled in parallel, one per thread at a
-        time, each with its own errors.
+        Limits act as for conditional(). Several points are handled in
+        parallel, one per thread at a time, each with its own errors.
         """
         filters = self._select_filterset(filterset)
         kde = self._kdes[tuple(filters)]
         points = self._full_points(x0, "x0", filters, kde)
         bandwidth, per_point = self._phot_errors(filters, kde, errors, cov,
                                                  1 if points.ndim == 1 else points.shape[0])
+        lo = self._full_limits(loLims, "loLims", x0, points)
+        up = self._full_limits(upLims, "upLims", x0, points)
         if per_point is not None:
             return kde.conditional_sample(points, massTol, marginalDims,
                                           errDims=list(range(len(filters))),
-                                          errCov=per_point[0] if points.ndim == 1 else per_point)
-        return kde.conditional_sample(points, massTol, marginalDims, bandwidth=bandwidth)
+                                          errCov=per_point[0] if points.ndim == 1 else per_point,
+                                          loLims=lo, upLims=up)
+        return kde.conditional_sample(points, massTol, marginalDims, bandwidth=bandwidth, loLims=lo, upLims=up)
 
     def neighbors(self, x0: Any, nNeighbor: Any, filterset: list[str] | None = None,
                   errors: Any = None, cov: Any = None,
@@ -1522,6 +1556,44 @@ class cluster_slug(slug_reader):
             pad = np.full(points.shape[:-1] + (kde.nDim - nband,), np.nan)
             points = np.concatenate([points, pad], axis=-1)
         return points
+
+    @staticmethod
+    def _full_limits(mask: Any, name: str, x0: Any, points: np.ndarray) -> np.ndarray | None:
+        """
+        A limit mask on x0 as given, extended to the points _full_points() made of it.
+
+        Parameters
+        ----------
+        mask : bool array_like or None
+            The mask, broadcastable to the shape of x0; None means none.
+        name : str
+            The argument's name, for error messages.
+        x0 : array_like of float
+            The points as given, photometry alone or full points.
+        points : numpy.ndarray of float, shape (nDim,) or (M, nDim)
+            x0 as _full_points() returned it.
+
+        Returns
+        -------
+        numpy.ndarray of bool, of the shape of points, or None
+            The mask broadcast to the shape of x0, then extended with
+            False for every inference quantity _full_points() added; None
+            if mask is None.
+
+        Raises
+        ------
+        TypeError
+            If mask is not boolean.
+        ValueError
+            If mask cannot be broadcast to the shape of x0.
+        """
+        if mask is None:
+            return None
+        full = KDE._limit_mask(mask, np.shape(x0), name)
+        if full.shape[-1] < points.shape[-1]:
+            pad = np.zeros(full.shape[:-1] + (points.shape[-1] - full.shape[-1],), dtype=bool)
+            full = np.concatenate([full, pad], axis=-1)
+        return full
 
     def _phot_cov(self, filters: list[str], errors: Any, cov: Any) -> np.ndarray | None:
         """
