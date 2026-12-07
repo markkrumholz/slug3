@@ -173,7 +173,9 @@ class KDE:
         Number of dimensions.
     marginal : float or None
         For a KDE from conditional(), the parent's marginal density over
-        the fixed dimensions at the fixed values; otherwise None.
+        the fixed dimensions at the fixed values (with limits, the
+        density of the parent with its points clamped to the limits;
+        see conditional()); otherwise None.
     kernel_density : KernelDensityView
         The underlying compiled kernel density estimate.
 
@@ -353,6 +355,93 @@ class KDE:
             raise TypeError(f"{arg} must be a list of int or str, not {type(dims).__name__}")
         return [self._dim_index(d, arg) for d in dims]
 
+    @staticmethod
+    def _limit_mask(mask: Any, shape: tuple[int, ...], arg: str) -> np.ndarray:
+        """
+        Convert a limit mask to a writeable boolean array of a given shape.
+
+        Parameters
+        ----------
+        mask : bool array_like or None
+            The mask, broadcastable to shape; None means all False.
+        shape : tuple of int
+            The shape of x0.
+        arg : str
+            Name of the argument mask came from, for error messages.
+
+        Returns
+        -------
+        numpy.ndarray of bool
+            The mask, broadcast to shape, as a new array.
+
+        Raises
+        ------
+        TypeError
+            If mask is not boolean.
+        ValueError
+            If mask cannot be broadcast to shape.
+        """
+        if mask is None:
+            return np.zeros(shape, dtype=bool)
+        arr = np.asarray(mask)
+        if arr.dtype != np.bool_:
+            raise TypeError(f"{arg} must be a boolean array, not an array of {arr.dtype}")
+        try:
+            return np.array(np.broadcast_to(arr, shape))
+        except ValueError:
+            raise ValueError(f"{arg} has shape {arr.shape}, which cannot be broadcast to the shape of x0, "
+                             f"{shape}") from None
+
+    @classmethod
+    def _limit_dims(cls, x0: np.ndarray, loLims: Any, upLims: Any, marginal: list[int]) -> np.ndarray | None:
+        """
+        Build the compiled code's limitDims from lower and upper limit masks.
+
+        Parameters
+        ----------
+        x0 : numpy.ndarray of float, shape (nDim,) or (M, nDim)
+            The point or points being conditioned on.
+        loLims, upLims : bool array_like or None
+            Masks of the entries of x0 that are lower or upper limits, each
+            broadcastable to the shape of x0; None means none.
+        marginal : list of int
+            Indices of the dimensions marginalized over, whose entries in
+            the masks are ignored.
+
+        Returns
+        -------
+        numpy.ndarray of int64 or None
+            limitDims, of the shape of x0: -1 for a lower limit, +1 for an
+            upper limit, 0 otherwise; None if there are no limits.
+
+        Raises
+        ------
+        TypeError
+            If a mask is not boolean.
+        ValueError
+            If a mask cannot be broadcast to the shape of x0, an entry is
+            marked as both a lower and an upper limit, or an entry marked
+            as a limit is NaN in x0.
+        """
+        if loLims is None and upLims is None:
+            return None
+        lo = cls._limit_mask(loLims, x0.shape, "loLims")
+        up = cls._limit_mask(upLims, x0.shape, "upLims")
+        if x0.ndim > 0:
+            ndim = x0.shape[-1]
+            ignored = [d for d in marginal if d < ndim]
+            lo[..., ignored] = False
+            up[..., ignored] = False
+        both = np.argwhere(lo & up)
+        if both.size > 0:
+            raise ValueError(f"x0 entry {tuple(int(i) for i in both[0])} is marked as both a lower and an upper limit")
+        nan = np.argwhere((lo | up) & np.isnan(x0))
+        if nan.size > 0:
+            raise ValueError(f"x0 entry {tuple(int(i) for i in nan[0])} is marked as a limit but is NaN")
+        if not (lo.any() or up.any()):
+            return None
+        return up.astype(np.int64) - lo.astype(np.int64)
+
     def _current_bandwidth(self) -> Bandwidth:
         """
         The Bandwidth for h2Inv as it now stands, rebuilt if it has been changed in place.
@@ -424,7 +513,10 @@ class KDE:
         float or None : for a KDE from conditional(), the parent's
         marginal density over the fixed dimensions at the fixed values
         (so the parent's density at (x0, y) is marginal times this KDE's
-        density at y); otherwise None.
+        density at y); otherwise None. For a conditional with limits
+        (see conditional()), the same quantity for the parent with its
+        points clamped to the limits, so not a density in the limit
+        dimensions.
         """
         return self._marginal
 
@@ -616,7 +708,8 @@ class KDE:
 
     def conditional(self, x0: Any, massTol: float = 1e-2, marginalDims: Sequence[int | str] | None = None,
                     leafSize: int = 16, bandwidth: Bandwidth | None = None,
-                    errDims: Sequence[int | str] | None = None, errCov: Any = None) -> "KDE | list[KDE]":
+                    errDims: Sequence[int | str] | None = None, errCov: Any = None,
+                    loLims: Any = None, upLims: Any = None) -> "KDE | list[KDE]":
         """
         Condition the estimate on values of some dimensions, optionally marginalizing over others.
 
@@ -624,7 +717,8 @@ class KDE:
         ----------
         x0 : array_like of float, shape (nDim,) or (M, nDim)
             One point, or M of them. A finite value fixes that
-            dimension; NaN keeps it as a dimension of the result. Values
+            dimension (to an exact value, or a limit; see loLims and
+            upLims); NaN keeps it as a dimension of the result. Values
             for dimensions in marginalDims are ignored.
         massTol : float, optional
             Largest fraction of the conditional estimate's total weight
@@ -651,39 +745,67 @@ class KDE:
             errors before conditioning, so that the result is the
             posterior given a measurement of that point with those
             errors.
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            True for each entry of x0 that is a lower limit on that
+            dimension, rather than an exact value (default: none); e.g.
+            shape (nDim,) marks the same dimensions for every point of a
+            batch. Entries for dimensions in marginalDims are ignored;
+            any other entry marked must be finite in x0. A limit may
+            also have measurement errors (see errDims).
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As loLims, for upper limits; no entry may be marked in both.
 
         Returns
         -------
         KDE or list of KDE
             The conditional estimate p(y | x0) over the kept dimensions,
             with its names taken from this KDE's, its marginal set to
-            this KDE's marginal density at x0, and each point's aux label
-            carried over from this KDE; a list of one per point for M
-            points.
+            this KDE's marginal density at x0 (but see Notes for
+            limits), and each point's aux label carried over from this
+            KDE; a list of one per point for M points.
 
         Raises
         ------
         ValueError
             If marginalDims or errDims names a dimension not in names, or
-            holds a negative index; or as for KernelDensity.conditional().
+            holds a negative index; if loLims or upLims cannot be
+            broadcast to the shape of x0, marks an entry that is NaN in
+            x0, or both mark the same entry; or as for
+            KernelDensity.conditional().
         TypeError
-            If marginalDims or errDims is not a list of int or str.
+            If marginalDims or errDims is not a list of int or str, or
+            loLims or upLims is not boolean.
 
         Notes
         -----
+        A limit replaces each data point's coordinate x in that
+        dimension by min(x, x0) for a lower limit, or max(x, x0) for an
+        upper limit, before conditioning as usual: a point that
+        satisfies the limit counts as though it matched x0 exactly,
+        while one that violates it is weighted and shifted as for an
+        exact value. Equivalently, the offset x0 - x from the point to
+        x0 becomes max(x0 - x, 0) for a lower limit and min(x0 - x, 0)
+        for an upper limit (see KernelDensity.conditional()). The
+        result's marginal is then the density at x0 of this estimate
+        with its points so clamped, which is not a density in the limit
+        dimensions.
+
         Several points are conditioned on in parallel, one per thread at
         a time, without the GIL.
         """
         bw = self._current_bandwidth() if bandwidth is None else bandwidth
-        result = self._kde.conditional(x0, massTol, self._dim_list(marginalDims, "marginalDims"),
-                                       bw, leafSize, self._dim_list(errDims, "errDims"), errCov)
+        marginal = self._dim_list(marginalDims, "marginalDims")
+        x0arr = np.asarray(x0, dtype=float)
+        result = self._kde.conditional(x0arr, massTol, marginal, bw, leafSize, self._dim_list(errDims, "errDims"),
+                                       errCov, limitDims=self._limit_dims(x0arr, loLims, upLims, marginal))
         if isinstance(result, list):
             return [self._wrap_conditional(cd) for cd in cast(list[Any], result)]
         return self._wrap_conditional(result)
 
     def conditional_sample(self, x0: Any, massTol: float = 1e-2, marginalDims: Sequence[int | str] | None = None,
                            bandwidth: Bandwidth | None = None, errDims: Sequence[int | str] | None = None,
-                           errCov: Any = None) -> "tuple[np.ndarray, np.ndarray, np.ndarray] | list[tuple[np.ndarray, np.ndarray, np.ndarray]]":
+                           errCov: Any = None, loLims: Any = None, upLims: Any = None,
+                           ) -> "tuple[np.ndarray, np.ndarray, np.ndarray] | list[tuple[np.ndarray, np.ndarray, np.ndarray]]":
         """
         Find the sample points, weights, and aux labels of a conditional estimate, without building it.
 
@@ -710,6 +832,10 @@ class KDE:
             As for conditional() (default: none).
         errCov : array_like of float, shape (nErr, nErr) or (M, nErr, nErr), optional
             As for conditional().
+        loLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none).
+        upLims : bool array_like, broadcastable to the shape of x0, optional
+            As for conditional() (default: none).
 
         Returns
         -------
@@ -731,12 +857,14 @@ class KDE:
 
         Notes
         -----
-        Several points are handled in parallel, one per thread at a
-        time, without the GIL.
+        Limits act as for conditional(). Several points are handled in
+        parallel, one per thread at a time, without the GIL.
         """
         bw = self._current_bandwidth() if bandwidth is None else bandwidth
-        result = self._kde.conditionalSample(x0, massTol, self._dim_list(marginalDims, "marginalDims"), bw,
-                                             self._dim_list(errDims, "errDims"), errCov)
+        marginal = self._dim_list(marginalDims, "marginalDims")
+        x0arr = np.asarray(x0, dtype=float)
+        result = self._kde.conditionalSample(x0arr, massTol, marginal, bw, self._dim_list(errDims, "errDims"),
+                                             errCov, limitDims=self._limit_dims(x0arr, loLims, upLims, marginal))
         if isinstance(result, list):
             return [(x, w, aux) for x, w, aux in cast(list[tuple[np.ndarray, np.ndarray, np.ndarray]], result)]
         x, w, aux = cast(tuple[np.ndarray, np.ndarray, np.ndarray], result)

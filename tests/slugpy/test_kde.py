@@ -433,3 +433,184 @@ def test_dimensions_by_name() -> None:
     for bad in [1.0, True]:
         with pytest.raises(TypeError, match="marginalDims must be an int or a str"):
             kde.conditional(x0, marginalDims=[bad])  # pyright: ignore[reportArgumentType]
+
+
+Sample = tuple[np.ndarray, np.ndarray, np.ndarray]
+
+
+def _sample(result: Sample | list[Sample]) -> Sample:
+    """
+    A single-point conditional sample, narrowed from the batch type.
+
+    Parameters
+    ----------
+    result : tuple of numpy.ndarray, or list of such tuples
+        What conditional_sample() returned for one point.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        result, checked to be a single (points, weights, aux) tuple.
+    """
+    assert isinstance(result, tuple)
+    return result
+
+
+def _samples(result: Sample | list[Sample]) -> list[Sample]:
+    """
+    A batch of conditional samples, narrowed from the single-point type.
+
+    Parameters
+    ----------
+    result : tuple of numpy.ndarray, or list of such tuples
+        What conditional_sample() returned for a batch of points.
+
+    Returns
+    -------
+    list of tuple of numpy.ndarray
+        result, checked to be a list.
+    """
+    assert isinstance(result, list)
+    return result
+
+
+def _same(a: Sample, b: Sample) -> bool:
+    """
+    Whether two conditional samples are identical.
+
+    Parameters
+    ----------
+    a, b : tuple of numpy.ndarray
+        The (points, weights, aux) tuples.
+
+    Returns
+    -------
+    bool
+        True if every array of a equals the corresponding array of b exactly.
+    """
+    return all(np.array_equal(p, q) for p, q in zip(a, b, strict=True))
+
+
+def test_conditional_limits() -> None:
+    """loLims/upLims become the binding's limitDims, act in the right direction, and broadcast."""
+    x, w = make_points(1500, 4, 81)
+    m = np.linalg.inv(0.2 * np.eye(4) + 0.8 * np.ones((4, 4)))
+    kde = KDE(x.copy(), h2Inv=m, w=w.copy(), names=["mass", "age", "A_V", "Z"])
+    bw = Bandwidth(kde.h2Inv)
+    raw = kde.kernel_density
+    lo = np.array([True, False, False, False])
+    up = np.array([False, False, True, False])
+
+    # Delegation: the masks become limitDims, with -1 for a lower limit and +1 for an upper one
+    x0 = np.array([0.4, np.nan, 0.9, 0.1])
+    got = _sample(kde.conditional_sample(x0, 0.0, marginalDims=["Z"], loLims=lo, upLims=up))
+    want = cast(Sample, raw.conditionalSample(x0, 0.0, [3], bw, limitDims=[-1, 0, 1, 0]))
+    assert _same(got, want)
+    plain = _sample(kde.conditional_sample(x0, 0.0, marginalDims=["Z"]))
+    assert not _same(got, plain)
+
+    # A batch with masks that differ between rows
+    rng = np.random.default_rng(82)
+    xb = np.column_stack([rng.normal(0.0, 1.0, 4), np.full(4, np.nan), rng.normal(0.0, 1.0, 4), np.zeros(4)])
+    lob = np.array([[True, False, False, False], [False] * 4, [False, False, True, False], [True, False, True, True]])
+    upb = np.array([[False, False, True, False], [True, False, False, False], [False] * 4, [False] * 4])
+    batch = _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], loLims=lob, upLims=upb))
+    limits = upb.astype(np.int64) - lob.astype(np.int64)
+    limits[:, 3] = 0
+    for i, sample in enumerate(batch):
+        assert _same(sample, cast(Sample, raw.conditionalSample(xb[i], 0.0, [3], bw, limitDims=limits[i])))
+
+    # Broadcasting: an (nDim,) or (1, nDim) mask applies to every row, and may be mixed with a
+    # full (M, nDim) one; a scalar False is no limits
+    shared = _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], loLims=lo, upLims=up))
+    tiled = _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], loLims=np.tile(lo, (4, 1)),
+                                            upLims=np.tile(up, (4, 1))))
+    assert all(_same(a, b) for a, b in zip(shared, tiled, strict=True))
+    mixed = _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], loLims=lo[None, :],
+                                            upLims=np.tile(up, (4, 1))))
+    assert all(_same(a, b) for a, b in zip(shared, mixed, strict=True))
+    xs = np.array([0.4, np.nan, np.nan, np.nan])
+    assert _same(_sample(kde.conditional_sample(xs, 0.0, loLims=False)),
+                 _sample(kde.conditional_sample(xs, 0.0)))
+
+    # Direction: with one fixed dimension, a point that satisfies the limit keeps its weight and
+    # position exactly; one that violates it is down-weighted
+    tree_of = np.empty(1500, dtype=np.int64)
+    tree_of[kde.aux] = np.arange(1500)
+    for upper in [False, True]:
+        pts, wts, aux = _sample(kde.conditional_sample(xs, 0.0, loLims=None if upper else lo,
+                                                       upLims=lo if upper else None))
+        rows_t = tree_of[aux]
+        ok = kde.dataset[rows_t, 0] <= 0.4 if upper else kde.dataset[rows_t, 0] >= 0.4
+        # every satisfying point is kept
+        assert ok.sum() == np.count_nonzero(x[:, 0] <= 0.4 if upper else x[:, 0] >= 0.4)
+        assert np.array_equal(wts[ok], kde.w[rows_t[ok]])
+        assert np.array_equal(pts[ok], kde.dataset[rows_t[ok]][:, 1:])
+        assert np.all(wts[~ok] < kde.w[rows_t[~ok]])
+    # A limit that every point satisfies leaves every weight and position as it was
+    for upper, value in [(False, x[:, 0].min() - 1.0), (True, x[:, 0].max() + 1.0)]:
+        pts, wts, aux = _sample(kde.conditional_sample(np.array([value, np.nan, np.nan, np.nan]), 0.0,
+                                                       loLims=None if upper else lo, upLims=lo if upper else None))
+        assert len(aux) == 1500
+        assert np.array_equal(wts, kde.w[tree_of[aux]])
+        assert np.array_equal(pts, kde.dataset[tree_of[aux]][:, 1:])
+
+    # No-ops: no masks, all-False masks, one mask alone, and limits only in a marginalized dimension
+    # (where marking both, or a NaN, is not an error); the caller's masks are left unchanged
+    x0m = np.array([0.4, np.nan, 0.9, np.nan])
+    base = _sample(kde.conditional_sample(x0m, 0.0, marginalDims=[3]))
+    both_z = np.array([False, False, False, True])
+    for kwargs in [{}, {"loLims": None, "upLims": None}, {"loLims": np.zeros(4, dtype=bool)},
+                   {"upLims": [False] * 4}, {"loLims": both_z, "upLims": both_z}]:
+        assert _same(_sample(kde.conditional_sample(x0m, 0.0, marginalDims=["Z"], **kwargs)), base)
+        assert _same(_sample(kde.conditional_sample(x0m, 0.0, marginalDims=[3], **kwargs)), base)
+    assert np.array_equal(both_z, [False, False, False, True])
+
+    # conditional(): the same points, names, and a marginal of sum(w') sqrt(det S) / pi^(|F| / 2)
+    cond = _one(kde.conditional(x0, 0.0, marginalDims=["Z"], loLims=lo, upLims=up))
+    assert cond.names == ["age"]
+    order = np.argsort(cond.aux)
+    pts, wts, aux = got
+    assert np.array_equal(np.sort(aux), cond.aux[order])
+    assert np.allclose(cond.dataset[order], pts[np.argsort(aux)], rtol=0.0, atol=1e-14)
+    s = kde.marginalize(["age", "Z"]).h2Inv
+    assert cond.marginal == pytest.approx(wts.sum() * np.sqrt(np.linalg.det(s)) / np.pi, rel=1e-10)
+    conds = kde.conditional(xb, 0.0, marginalDims=[3], loLims=lob, upLims=upb)
+    assert isinstance(conds, list) and len(conds) == 4
+    for c, (_, wb, auxb) in zip(conds, batch, strict=True):
+        assert np.array_equal(np.sort(c.aux), np.sort(auxb))
+        assert c.w.sum() == pytest.approx(1.0) and len(wb) == c.dataset.shape[0]
+
+    # Measurement errors on a limit dimension
+    cov = np.stack([np.diag([0.01 * (i + 1)]) for i in range(4)])
+    with_err = _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], errDims=["mass"], errCov=cov, loLims=lo))
+    want_err = cast(list[Sample], raw.conditionalSample(xb, 0.0, [3], bw, [0], cov, limitDims=[-1, 0, 0, 0]))
+    assert all(_same(a, b) for a, b in zip(with_err, want_err, strict=True))
+    assert not _same(with_err[0], _samples(kde.conditional_sample(xb, 0.0, marginalDims=[3], errDims=["mass"],
+                                                                  errCov=cov))[0])
+
+
+def test_conditional_limits_errors() -> None:
+    """Bad loLims/upLims raise, except where they fall only in a marginalized dimension."""
+    x, w = make_points(500, 4, 91)
+    kde = KDE(x, w=w, names=["mass", "age", "A_V", "Z"])
+    x0 = np.array([0.4, np.nan, 0.9, np.nan])
+    xb = np.stack([x0, x0, np.array([np.nan, np.nan, 0.9, np.nan])])
+    lo = np.array([True, False, False, False])
+    for method in [kde.conditional, kde.conditional_sample]:
+        with pytest.raises(ValueError, match=r"entry \(0,\) is marked as both"):
+            method(x0, loLims=lo, upLims=lo)
+        with pytest.raises(ValueError, match=r"entry \(1,\) is marked as a limit but is NaN"):
+            method(x0, upLims=[False, True, False, False])
+        with pytest.raises(ValueError, match=r"entry \(2, 0\) is marked as a limit but is NaN"):
+            method(xb, loLims=lo)  # broadcast to a row with NaN there
+        with pytest.raises(ValueError, match="loLims has shape"):
+            method(x0, loLims=lo[:3])
+        with pytest.raises(ValueError, match="upLims has shape"):
+            method(x0, upLims=np.tile(lo, (3, 1)))
+        with pytest.raises(TypeError, match="loLims must be a boolean array"):
+            method(x0, loLims=[1, 0, 0, 0])
+        with pytest.raises(TypeError, match="upLims must be a boolean array"):
+            method(x0, upLims=np.array([0.0, 0.0, 1.0, 0.0]))
+        # Not errors in a marginalized dimension
+        method(x0, marginalDims=[3], loLims=[False, False, False, True], upLims=[False, False, False, True])
