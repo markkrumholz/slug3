@@ -31,6 +31,7 @@
 #include "../../src/specsyn/SpecsynLibChained.hpp"
 #include "../../src/specsyn/SpecsynLibWR.hpp"
 #include "../../src/tracks/TrackCommons.hpp"
+#include "../../src/utils/Constants.hpp"
 #include "../../src/utils/MiscUtils.hpp"
 #include "testWinds.hpp"
 #include <array>
@@ -56,6 +57,19 @@ namespace
      * @details
      * mdot defaults to 0, since only the l_over_c model reads it
      */
+    // Expected WRwindModel::lOverc_ wind velocity, v = L / (mdot c), in
+    // cm/s, for a star of the given log10(L / Lsun) and mdot (Msun/yr).
+    // Built from utils's own constants rather than hard-coded, so that
+    // the expected value tracks whichever GSL slug was built against:
+    // utils::Msun comes straight from GSL_CONST_CGSM_SOLAR_MASS, which
+    // changed between GSL 2.8 and 2.9, shifting this velocity by ~0.03%.
+    auto expectedVWindLOverC(const double logL, const double mdot) -> double
+    {
+        const double lumCgs = std::pow(10.0, logL) * utils::Lsun; // erg/s
+        const double mdotCgs = mdot * utils::Msun / utils::yr;    // g/s
+        return lumCgs / (mdotCgs * utils::c);                     // cm/s
+    }
+
     auto makeStarData(
         const double mass,
         const double logL,
@@ -307,7 +321,7 @@ static auto testVWindWRLOverC() -> int
     const feedback::Winds winds(controls);
     const auto props = makeStarData(20.0, 5.7, 4.7, 0.0, 0.98, 0.0, 0.01, 3e-5);
 
-    constexpr double expectedCgs = 3.3846722723e7; // 338.47 km/s
+    const double expectedCgs = expectedVWindLOverC(5.7, 3e-5); // ~338.5 km/s
     return checkApproxEqual(winds.vWindWR(props), expectedCgs, "testVWindWRLOverC");
 }
 
@@ -344,8 +358,8 @@ static auto testWindFluxesZeroMdotLOverC() -> int
 // object returns next, with no rebuild. Uses the same star as
 // testVWindWRWNEUnclamped (plus mdot = 2e-5 Msun/yr, which only
 // l_over_c reads), for which all three models give clearly distinct
-// answers: 0, 809.13 km/s (l_over_c), and 1000.35 km/s
-// (nugis_lamers_00). Cycles through them twice, so switching back to
+// answers: 0, ~809.1 km/s (l_over_c, from expectedVWindLOverC()), and
+// 1000.35 km/s (nugis_lamers_00). Cycles through them twice, so switching back to
 // an earlier model is checked too.
 static auto testVWindWRModelSwitchLive() -> int
 {
@@ -354,6 +368,8 @@ static auto testVWindWRModelSwitchLive() -> int
     const auto props = makeStarData(
         19.2440, 5.90241, 5.33139, 0.0, 0.98412906, 0.00017037, 0.01056297, 2e-5);
 
+    const double vLOverC = expectedVWindLOverC(5.90241, 2e-5); // cm/s
+
     struct Case
     {
         feedback::WRwindModel model_;
@@ -361,9 +377,9 @@ static auto testVWindWRModelSwitchLive() -> int
     };
     const std::array<Case, 6> cases{ {
         { feedback::WRwindModel::none_, 0.0 },
-        { feedback::WRwindModel::lOverc_, 8.0912921551e7 },
+        { feedback::WRwindModel::lOverc_, vLOverC },
         { feedback::WRwindModel::nugisLamers00_, 1.0003508346e8 },
-        { feedback::WRwindModel::lOverc_, 8.0912921551e7 },
+        { feedback::WRwindModel::lOverc_, vLOverC },
         { feedback::WRwindModel::none_, 0.0 },
         { feedback::WRwindModel::nugisLamers00_, 1.0003508346e8 },
     } };
