@@ -43,6 +43,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -85,6 +86,29 @@ namespace
     // own derivation notes) assumes -- see testRawLogRtWindModels() for
     // the other models.
     const io::SimControls& testControls = controlsWithWinds<feedback::WRwindModel::lOverc_>();
+
+    // Expected raw log10(R_t) for a star under WRwindModel::lOverc_
+    // with dinf = 1, following the same Todt et al. (2015) eq. 2 as
+    // SpecsynLibWR::computeRawLogRt(): R from L and Teff by the
+    // Stefan-Boltzmann law, and v = L / (mdot c). Built from utils's own
+    // constants rather than hard-coded, so that the expected value
+    // tracks whichever GSL slug was built against (utils::Msun and
+    // utils::sigmaSB both come from GSL, and GSL 2.9 changed several of
+    // its cgs constants from 2.8's).
+    auto expectedLogRtLOverC(const double logL, const double logTeff, const double mdot) -> double
+    {
+        constexpr double pi = std::numbers::pi_v<double>;
+        constexpr double vWindNorm = 2500.0e5; // 2500 km/s, in cm/s
+        constexpr double mdotNorm = 1.0e-4;    // Msun/yr
+        const double lumCgs = std::pow(10.0, logL) * utils::Lsun; // erg/s
+        const double teff = std::pow(10.0, logTeff);               // K
+        const double teff4 = teff * teff * teff * teff;
+        const double rStarRsun =
+            std::sqrt(lumCgs / (4.0 * pi * utils::sigmaSB * teff4)) / utils::Rsun;
+        const double vWind = lumCgs / (mdot * utils::Msun / utils::yr * utils::c); // cm/s
+        const double ratio = (vWind / vWindNorm) / (mdot / mdotNorm);
+        return std::log10(rStarRsun * std::pow(ratio, 2.0 / 3.0));
+    }
 
     /**
      * @brief Build a StarData for a Wolf-Rayet star
@@ -660,10 +684,12 @@ namespace
 // or NaN. Uses testSpecTeffGridBoundsThrow's own star (M = 20 Msun,
 // L = 10^5.0 Lsun, Teff = 10^6.0 K, Mdot = 1e-4 Msun/yr), whose logTeff
 // falls outside the grid so spec() throws and reports its raw logRt
-// (see rawLogRtFromOOBMessage()). The l_over_c and nugis_lamers_00
-// expected values were computed independently (same formulas, GSL
-// constants, and this fixture's dinf = 1): -3.371549 (vWind = 20.3
-// km/s) and -1.749066 (vWind clamped to 5500 km/s) respectively.
+// (see rawLogRtFromOOBMessage()). The l_over_c expected value comes
+// from expectedLogRtLOverC(), built from slug's own (GSL-supplied)
+// constants and this fixture's dinf = 1: about -3.3715 (vWind = 20.3
+// km/s), with the exact value depending on the GSL version. The
+// nugis_lamers_00 one, -1.749066, was computed independently (same
+// formula), with vWind clamped to 5500 km/s.
 static auto testRawLogRtWindModels() -> int
 {
     const io::SimControls nullWindsControls; // winds() is null
@@ -676,7 +702,8 @@ static auto testRawLogRtWindModels() -> int
     const std::array<Case, 4> cases{ {
         { "null winds()", &nullWindsControls, 0.5 },
         { "none", &controlsWithWinds<feedback::WRwindModel::none_>(), 0.5 },
-        { "l_over_c", &controlsWithWinds<feedback::WRwindModel::lOverc_>(), -3.371549 },
+        { "l_over_c", &controlsWithWinds<feedback::WRwindModel::lOverc_>(),
+          expectedLogRtLOverC(5.0, 6.0, 1e-4) },
         { "nugis_lamers_00", &controlsWithWinds<feedback::WRwindModel::nugisLamers00_>(), -1.749066 },
     } };
 

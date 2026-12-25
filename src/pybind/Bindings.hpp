@@ -221,7 +221,7 @@ void bindKDTree(py::module_& m);
 void bindKernelDensity(py::module_& m);
 
 /**
- * @brief Bind utils::getFilePath as the module-level function getFilePath
+ * @brief Bind utils::getFilePath as the module-level function getFilePath, and utils's physical constants as the submodule constants
  */
 void bindUtils(py::module_& m);
 

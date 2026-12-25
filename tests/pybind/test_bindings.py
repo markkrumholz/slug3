@@ -3884,10 +3884,15 @@ def test_simcontrols_yields_survives_replacement():
 # testVWindWRModelSwitchLive uses. Its expected velocity (cm/s) under
 # each WR wind model was computed independently of slug, from the same
 # formulas and GSL constants; the three are deliberately all distinct.
+# The l_over_c one, v = L / (mdot c), is built from slug's own
+# (GSL-supplied) constants, so that it tracks whichever GSL slug was
+# built against: GSL_CONST_CGSM_SOLAR_MASS changed between GSL 2.8 and
+# 2.9, shifting it by ~0.03%.
 WR_WIND_PROPS = [19.2440, 2e-5, 5.90241, 5.33139, 0.0, 0.98412906, 0.00017037, 0.01056297, 0.0]
 WR_WIND_EXPECTED = {
     "none": 0.0,
-    "l_over_c": 8.0912921551e7,
+    "l_over_c": (10.0 ** WR_WIND_PROPS[2] * slug.constants.Lsun)
+    / (WR_WIND_PROPS[1] * slug.constants.Msun / slug.constants.yr * slug.constants.c),
     "nugis_lamers_00": 1.0003508346e8,
 }
 

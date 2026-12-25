@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -458,18 +459,24 @@ static auto testSpecCoerce() -> int
     const std::string coerceSpectraName = "COERCE_test";
 
     // logTeff is the exact log-space midpoint between the fixture's
-    // two Teff grid points (see above). mass = 0.7997741882974353
-    // Msun and area = 7.500939930135089e+22 cm^2 are the two
-    // quantities getSAandLogg derives from (mass, logL, logTeff)
-    // below; mass was chosen so that log(g) works out to exactly 4.25
-    // -- the center of the fixture's populated cell on the logg axis
-    // -- and area follows from L and Teff alone via the
-    // Stefan-Boltzmann law, independent of mass.
+    // two Teff grid points (see above). area follows from L and Teff
+    // alone via the Stefan-Boltzmann law, area = L / (sigma_SB Teff^4),
+    // and mass is then chosen so that log(g) = log10(G M / R^2) works
+    // out to exactly 4.25 -- the center of the fixture's populated cell
+    // on the logg axis. Both are built from slug's own (GSL-supplied)
+    // constants rather than hard-coded, so that they track whichever
+    // GSL slug was built against (GSL 2.9 changed several of its cgs
+    // constants from 2.8's); with GSL 2.8's constants they come to
+    // about 7.5009e+22 cm^2 and 0.79977 Msun.
+    constexpr double pi = std::numbers::pi_v<double>;
+    constexpr double logL = 0.0;  // log10(L / Lsun)
+    constexpr double logg = 4.25; // log10(g / cm s^-2)
     const double logTeff = (std::log10(5000.0) + std::log10(6000.0)) / 2.0;
-    constexpr double mass = 0.7997741882974353; // Msun
-    constexpr double logL = 0.0;                // log10(L / Lsun)
-    constexpr double area = 7.500939930135089e+22; // cm^2
-    constexpr double expectedFlux = ((1.0 + 2.0 + 3.0) / 3.0) * area;
+    const double teff = std::pow(10.0, logTeff); // K
+    const double teff4 = teff * teff * teff * teff;
+    const double area = std::pow(10.0, logL) * utils::Lsun / (utils::sigmaSB * teff4); // cm^2
+    const double mass = std::pow(10.0, logg) * (area / (4.0 * pi)) / (utils::G * utils::Msun); // Msun
+    const double expectedFlux = ((1.0 + 2.0 + 3.0) / 3.0) * area;
     constexpr double feh = 0.0;
     const auto props = makeStarData(mass, logL, logTeff);
 
@@ -809,14 +816,18 @@ static auto testResampleExplicitWl() -> int
 //   - requesting afe outside the available range throws
 static auto testSpecAfeInterp() -> int
 {
-    // area = Lsun / (sigma_SB * Teff^4) for (logL=0, Teff=5772 K)
-    // Using SLUG's constants: Lsun=3.828e33, sigma_SB=GSL value
-    constexpr double areaExpected = 6.0820909091272306e+22; // cm^2
+    // area = Lsun / (sigma_SB * Teff^4) for (logL=0, Teff=5772 K),
+    // built from slug's own constants (Lsun = 3.828e33, sigma_SB from
+    // GSL) so that it tracks whichever GSL slug was built against;
+    // about 6.0821e+22 cm^2
+    constexpr double teffSun = 5772.0; // K
+    const double areaExpected =
+        utils::Lsun / (utils::sigmaSB * teffSun * teffSun * teffSun * teffSun); // cm^2
     constexpr double loFlux = 1.0;
     constexpr double hiFlux = 3.0;
     // alpha = (0.375 - 0.25) / (0.50 - 0.25) = 0.5
     constexpr double expectedFluxPerWl = (1.0 - 0.5) * loFlux + 0.5 * hiFlux; // = 2.0
-    constexpr double expectedSpec = expectedFluxPerWl * areaExpected;
+    const double expectedSpec = expectedFluxPerWl * areaExpected;
     constexpr double relTol = 1e-8;
 
     const double logTeff = std::log10(5772.0);
